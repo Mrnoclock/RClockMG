@@ -2,85 +2,27 @@
 
 from app.models import PanelInfo, PanelPrerequisites
 
-# Official install engines (links-only guide — wizard never runs the installer)
-PASARGUARD_INSTALL_DBS = ["timescaledb", "postgresql", "mysql", "mariadb", "sqlite"]
+PANEL_GITHUB_URL = "https://github.com/rebeccapanel/Rebecca"
+DOCS_NODE_URL = "https://github.com/rebeccapanel/rebecca-node"
+CREATE_ADMIN_CMD = "rebecca cli admin create --role full_access"
+_SCRIPT_URL = "https://raw.githubusercontent.com/rebeccapanel/Rebecca/master/scripts/rebecca/rebecca-binary.sh"
 
-SCRIPT_URL = "https://github.com/PasarGuard/scripts/raw/main/pasarguard.sh"
-DOCS_INSTALL_URL = "https://docs.pasarguard.org/en/panel/installation/"
-DOCS_NODE_URL = "https://github.com/PasarGuard/node"
-PANEL_GITHUB_URL = "https://github.com/PasarGuard/panel"
 
-# Official one-liners from docs.pasarguard.org (run on the server as root)
-PASARGUARD_INSTALL_COMMANDS: dict[str, dict] = {
-    "timescaledb": {
-        "label": {"en": "TimescaleDB (Recommended)", "fa": "TimescaleDB (پیشنهادی)", "ru": "TimescaleDB (рекомендуется)"},
-        "desc": {
-            "en": "Best for production — time-series optimized PostgreSQL.",
-            "fa": "بهترین برای پروداکشن — PostgreSQL بهینه‌شده برای سری زمانی.",
-            "ru": "Лучший для продакшена — PostgreSQL для временных рядов.",
-        },
-        "cmd": (
-            f'curl -fsSL {SCRIPT_URL} -o /tmp/pg.sh \\\n'
-            f'  && sudo bash /tmp/pg.sh install --database timescaledb'
-        ),
-    },
-    "postgresql": {
-        "label": {"en": "PostgreSQL", "fa": "PostgreSQL", "ru": "PostgreSQL"},
-        "desc": {
-            "en": "Standard PostgreSQL — advanced features and scalability.",
-            "fa": "PostgreSQL استاندارد — امکانات پیشرفته و مقیاس‌پذیری.",
-            "ru": "Обычный PostgreSQL — расширенные возможности.",
-        },
-        "cmd": (
-            f'curl -fsSL {SCRIPT_URL} -o /tmp/pg.sh \\\n'
-            f'  && sudo bash /tmp/pg.sh install --database postgresql'
-        ),
-    },
-    "mysql": {
-        "label": {"en": "MySQL", "fa": "MySQL", "ru": "MySQL"},
-        "desc": {
-            "en": "Classic MySQL — common for production panels.",
-            "fa": "MySQL کلاسیک — رایج برای پنل‌های پروداکشن.",
-            "ru": "Классический MySQL — часто для продакшена.",
-        },
-        "cmd": (
-            f'curl -fsSL {SCRIPT_URL} -o /tmp/pg.sh \\\n'
-            f'  && sudo bash /tmp/pg.sh install --database mysql'
-        ),
-    },
-    "mariadb": {
-        "label": {"en": "MariaDB", "fa": "MariaDB", "ru": "MariaDB"},
-        "desc": {
-            "en": "Open-source MySQL-compatible engine.",
-            "fa": "موتور متن‌باز سازگار با MySQL.",
-            "ru": "Совместимый с MySQL open-source движок.",
-        },
-        "cmd": (
-            f'curl -fsSL {SCRIPT_URL} -o /tmp/pg.sh \\\n'
-            f'  && sudo bash /tmp/pg.sh install --database mariadb'
-        ),
-    },
-    "sqlite": {
-        "label": {"en": "SQLite", "fa": "SQLite", "ru": "SQLite"},
-        "desc": {
-            "en": "Simple file DB — small deployments and testing only.",
-            "fa": "دیتابیس فایل ساده — فقط تست و استقرار کوچک.",
-            "ru": "Файловая БД — только тесты и малые установки.",
-        },
-        "cmd": (
-            f'curl -fsSL {SCRIPT_URL} -o /tmp/pg.sh \\\n'
-            f'  && sudo bash /tmp/pg.sh install'
-        ),
-    },
+def _install(name: str, engine: str, en: str, fa: str, ru: str) -> dict:
+    return {
+        "label": {lang: name for lang in ("en", "fa", "ru")}, "desc": {"en": en, "fa": fa, "ru": ru},
+        "cmd": f"curl -fsSL {_SCRIPT_URL} -o /tmp/rebecca.sh \\\n  && sudo bash /tmp/rebecca.sh install --database {engine}",
+    }
+
+
+# Commands of Rebecca's own installer (shown to copy — the wizard never runs them).
+REBECCA_INSTALL_COMMANDS: dict[str, dict] = {
+    "mariadb": _install("MariaDB", "mariadb", "For panels with many users.", "برای پنل‌های پرکاربر.", "Для панелей с большим числом пользователей."),
+    "mysql": _install("MySQL", "mysql", "Rebecca's own default for servers.", "پیش‌فرض خود ربکا برای سرور.", "Вариант Rebecca по умолчанию."),
+    "sqlite": _install("SQLite", "sqlite", "One file, no database server. For small panels.",
+                       "یک فایل، بدون سرور دیتابیس. برای پنل کوچک.", "Один файл, без сервера БД. Для небольших панелей."),
 }
-
-OWNER_TEMP_KEY_CMD = "pasarguard cli generate-temp-key"
-SSH_TUNNEL_CMD = "ssh -L 8000:localhost:8000 user@serverip"
-
-
-def can_convert_databases(source_db: str | None, target_db: str | None) -> bool:
-    """Every supported engine converts to every other one."""
-    return {source_db, target_db} <= {"sqlite", "mysql", "mariadb", "postgresql", "timescaledb"}
+REBECCA_INSTALL_DBS = list(REBECCA_INSTALL_COMMANDS)
 
 
 def _import_panel(
@@ -90,28 +32,31 @@ def _import_panel(
     """Panels moved by ``migrators/panel_import.py``; they differ only in their files."""
     warnings = {
         "en": [
-            "Install PasarGuard on this server first; its admins, nodes and settings are kept.",
+            "Install Rebecca on this server first; its admins, nodes and settings are kept.",
             f"Upload: {file['en']} (one ZIP or separate files). If the panel runs on this server, no upload is needed.",
-            "Users, limits, inbounds, hosts, groups and certificates are moved; passwords and UUIDs do not change.",
+            "Users, limits, inbounds, hosts, services and certificates are moved; passwords and UUIDs do not change.",
+            "Rebecca runs Xray on nodes: install rebecca-node on each server afterwards, or users cannot connect.",
             "The old panel is switched off on this server so its ports are free; nothing of it is deleted.",
         ],
         "fa": [
-            "اول PasarGuard را روی همین سرور نصب کنید؛ ادمین‌ها، نودها و تنظیمات آن حفظ می‌شود.",
+            "اول Rebecca را روی همین سرور نصب کنید؛ ادمین‌ها، نودها و تنظیمات آن حفظ می‌شود.",
             f"آپلود کنید: {file['fa']} (یک ZIP یا فایل‌های جدا). اگر پنل روی همین سرور است، آپلود لازم نیست.",
-            "کاربران، محدودیت‌ها، اینباندها، هاست‌ها، گروه‌ها و سرتیفیکیت‌ها منتقل می‌شوند؛ رمزها و UUIDها عوض نمی‌شوند.",
+            "کاربران، محدودیت‌ها، اینباندها، هاست‌ها، سرویس‌ها و سرتیفیکیت‌ها منتقل می‌شوند؛ رمزها و UUIDها عوض نمی‌شوند.",
+            "ربکا Xray را روی نود اجرا می‌کند: بعد از مهاجرت روی هر سرور rebecca-node نصب کنید، وگرنه کاربران وصل نمی‌شوند.",
             "پنل قبلی روی این سرور خاموش می‌شود تا پورت‌هایش آزاد شود؛ چیزی از آن حذف نمی‌شود.",
         ],
         "ru": [
-            "Сначала установите PasarGuard на этот сервер; его админы, ноды и настройки сохранятся.",
+            "Сначала установите Rebecca на этот сервер; его админы, ноды и настройки сохранятся.",
             f"Загрузите: {file['ru']} (один ZIP или отдельные файлы). Если панель на этом сервере, загрузка не нужна.",
-            "Переносятся пользователи, лимиты, inbound, хосты, группы и сертификаты; пароли и UUID не меняются.",
+            "Переносятся пользователи, лимиты, inbound, хосты, сервисы и сертификаты; пароли и UUID не меняются.",
+            "Rebecca запускает Xray на узлах: затем установите rebecca-node на каждый сервер, иначе пользователи не подключатся.",
             "Старая панель на этом сервере будет остановлена, чтобы освободить порты; ничего не удаляется.",
         ],
     }
     everything = {
-        "en": f"Everything from {title}: users, inbounds, hosts, groups and certificates. Old links keep working.",
-        "fa": f"همه‌چیز از {title}: کاربر، اینباند، هاست، گروه و سرتیفیکیت. لینک‌های قدیمی کار می‌کنند.",
-        "ru": f"Всё из {title}: пользователи, inbound, хосты, группы, сертификаты. Старые ссылки работают.",
+        "en": f"Everything from {title}: users, inbounds, hosts, services and certificates. Old links keep working.",
+        "fa": f"همه‌چیز از {title}: کاربر، اینباند، هاست، سرویس و سرتیفیکیت. لینک‌های قدیمی کار می‌کنند.",
+        "ru": f"Всё из {title}: пользователи, inbound, хосты, сервисы, сертификаты. Старые ссылки работают.",
     }
     if users_only:
         everything = {
@@ -119,9 +64,9 @@ def _import_panel(
             "fa": f"همهٔ کاربران {title} با همان UUID و محدودیت‌ها. لینک‌های قدیمی کار می‌کنند.",
             "ru": f"Все пользователи {title} с их UUID и лимитами. Старые ссылки работают.",
         }
-        warnings["en"][2] = "Users join your PasarGuard and get its inbounds; Hiddify's own inbounds are not moved."
-        warnings["fa"][2] = "کاربران به پاسارگارد شما اضافه می‌شوند و اینباندهای آن را می‌گیرند؛ اینباندهای هیدیفای منتقل نمی‌شود."
-        warnings["ru"][2] = "Пользователи добавятся в ваш PasarGuard и получат его inbound; inbound Hiddify не переносятся."
+        warnings["en"][2] = "Users join your Rebecca and get its inbounds; Hiddify's own inbounds are not moved."
+        warnings["fa"][2] = "کاربران به ربکای شما اضافه می‌شوند و اینباندهای آن را می‌گیرند؛ اینباندهای هیدیفای منتقل نمی‌شود."
+        warnings["ru"][2] = "Пользователи добавятся в ваш Rebecca и получат его inbound; inbound Hiddify не переносятся."
     if not admins:
         warnings["en"].append("Admins cannot be moved (their password format differs).")
         warnings["fa"].append("ادمین‌ها منتقل نمی‌شوند (قالب رمزشان فرق دارد).")
@@ -132,12 +77,12 @@ def _import_panel(
         description=everything,
         warnings=warnings,
         prerequisites=PanelPrerequisites(
-            pasarguard_required=True, pasarguard_required_before=True,
+            rebecca_required=True, rebecca_required_before=True,
             source_panel_required=False, source_panel_required_before=False,
             install_notes={
-                "en": f"1) Install PasarGuard. 2) Upload {file['en']}.",
-                "fa": f"۱) PasarGuard را نصب کنید. ۲) {file['fa']} را آپلود کنید.",
-                "ru": f"1) Установите PasarGuard. 2) Загрузите {file['ru']}.",
+                "en": f"1) Install Rebecca. 2) Upload {file['en']}.",
+                "fa": f"۱) Rebecca را نصب کنید. ۲) {file['fa']} را آپلود کنید.",
+                "ru": f"1) Установите Rebecca. 2) Загрузите {file['ru']}.",
             },
         ),
         supported_source_dbs=engines,
@@ -145,51 +90,22 @@ def _import_panel(
 
 
 PANELS: dict[str, PanelInfo] = {
-    "marzban": PanelInfo(
-        id="marzban",
-        name={"en": "Marzban", "fa": "Marzban", "ru": "Marzban"},
-        icon="🛡️",
-        support_level="full",
-        subscription_mode="native",
-        description={
-            "en": "Migrate Marzban to an already-installed PasarGuard. Upload backup; source DB is auto-detected.",
-            "fa": "مهاجرت Marzban به PasarGuard نصب‌شده. بکاپ آپلود کنید؛ نوع DB مبدأ خودکار تشخیص داده می‌شود.",
-            "ru": "Миграция Marzban в установленный PasarGuard. Загрузите копию; БД источника определяется автоматически.",
+    "pasarguard": _import_panel(
+        "pasarguard", "PasarGuard", "🛡️", ["sqlite", "mysql", "mariadb", "postgresql", "timescaledb"], experimental=False,
+        file={
+            "en": "its backup ZIP, or db.sqlite3 / the SQL dump together with .env and certs",
+            "fa": "بکاپ ZIP آن، یا db.sqlite3 / دامپ SQL همراه .env و پوشهٔ certs",
+            "ru": "ZIP-копию или db.sqlite3 / SQL-дамп вместе с .env и certs",
         },
-        warnings={
-            "en": [
-                "PasarGuard MUST be installed on this server BEFORE running this wizard.",
-                "Upload Marzban backup (ZIP or separate files) — source DB is detected automatically.",
-                "Select the database you chose during PasarGuard install (may differ from Marzban).",
-                "The two databases may differ: users, hosts, inbounds, admins, settings and usage history are converted and moved in full.",
-            ],
-            "fa": [
-                "PasarGuard باید قبل از اجرای این ویزارد روی سرور نصب شده باشد.",
-                "بکاپ Marzban را آپلود کنید — نوع DB مبدأ خودکار تشخیص داده می‌شود.",
-                "دیتابیسی را انتخاب کنید که هنگام نصب PasarGuard انتخاب کردید (ممکن است با Marzban فرق داشته باشد).",
-                "دیتابیس دو پنل می‌تواند متفاوت باشد: کاربران، هاست‌ها، اینباندها، ادمین‌ها، تنظیمات و تاریخچهٔ مصرف کامل تبدیل و منتقل می‌شوند.",
-            ],
-            "ru": [
-                "PasarGuard ДОЛЖЕН быть установлен ДО запуска мастера.",
-                "Загрузите копию Marzban — БД источника определяется автоматически.",
-                "Выберите БД, которую указали при установке PasarGuard.",
-                "Базы двух панелей могут отличаться: пользователи, хосты, инбаунды, админы, настройки и история трафика переносятся полностью.",
-            ],
-        },
-        prerequisites=PanelPrerequisites(
-            pasarguard_required=True,
-            pasarguard_required_before=True,
-            source_panel_required=False,
-            source_panel_required_before=False,
-            install_notes={
-                "en": "1) Install PasarGuard manually (choose database during install). 2) Upload Marzban backup in wizard.",
-                "fa": "۱) PasarGuard را دستی نصب کنید (دیتابیس را در نصب انتخاب کنید). ۲) بکاپ Marzban را در ویزارد آپلود کنید.",
-                "ru": "1) Установите PasarGuard вручную. 2) Загрузите копию Marzban в мастере.",
-            },
-        ),
-        supported_source_dbs=["sqlite", "mysql", "mariadb"],
     ),
-
+    "marzban": _import_panel(
+        "marzban", "Marzban", "🧱", ["sqlite", "mysql", "mariadb"], experimental=False,
+        file={
+            "en": "its backup, or db.sqlite3 / the SQL dump, always with xray_config.json; .env and certs if you have them",
+            "fa": "بکاپ آن، یا db.sqlite3 / دامپ SQL؛ همیشه همراه xray_config.json، و در صورت وجود ‎.env و certs",
+            "ru": "копию или db.sqlite3 / SQL-дамп, обязательно с xray_config.json; .env и certs, если есть",
+        },
+    ),
     "3x-ui": _import_panel(
         "3x-ui", "3X-UI / X-UI", "📡", ["sqlite"], experimental=False,
         file={"en": "x-ui.db", "fa": "فایل x-ui.db", "ru": "x-ui.db"},
@@ -200,14 +116,6 @@ PANELS: dict[str, PanelInfo] = {
             "en": "db.sqlite3 or the SQL dump, together with xray_config.json, .env and certs",
             "fa": "db.sqlite3 یا دامپ SQL، همراه xray_config.json و .env و پوشهٔ certs",
             "ru": "db.sqlite3 или SQL-дамп вместе с xray_config.json, .env и certs",
-        },
-    ),
-    "rebecca": _import_panel(
-        "rebecca", "Rebecca", "🌸", ["sqlite", "mysql", "mariadb"],
-        file={
-            "en": "db.sqlite3 or the SQL dump, together with .env and certs",
-            "fa": "db.sqlite3 یا دامپ SQL، همراه .env و پوشهٔ certs",
-            "ru": "db.sqlite3 или SQL-дамп вместе с .env и certs",
         },
     ),
     "remnawave": _import_panel(
@@ -233,48 +141,6 @@ PANELS: dict[str, PanelInfo] = {
         },
         experimental=False, admins=False, users_only=True,
     ),
-
-    "pasarguard": PanelInfo(
-        id="pasarguard",
-        name={"en": "PasarGuard (DB only)", "fa": "PasarGuard (DB only)", "ru": "PasarGuard (DB only)"},
-        icon="🔄",
-        support_level="db_only",
-        subscription_mode="native",
-        # Cross-engine PasarGuard moves live under Restore / Change DB — not migrate-from-panel
-        show_in_migrate=False,
-        enabled=False,
-        description={
-            "en": "Migrate PasarGuard data between database engines (SQLite, MySQL, PostgreSQL, TimescaleDB).",
-            "fa": "انتقال داده PasarGuard بین انواع دیتابیس.",
-            "ru": "Миграция данных PasarGuard между СУБД.",
-        },
-        warnings={
-            "en": [
-                "PasarGuard MUST already be installed and running.",
-                "Source and target app version should match.",
-            ],
-            "fa": [
-                "PasarGuard باید از قبل نصب و در حال اجرا باشد.",
-                "نسخه مبدأ و مقصد باید یکسان باشد.",
-            ],
-            "ru": [
-                "PasarGuard должен быть уже установлен.",
-                "Версии должны совпадать.",
-            ],
-        },
-        prerequisites=PanelPrerequisites(
-            pasarguard_required=True,
-            pasarguard_required_before=True,
-            source_panel_required=False,
-            source_panel_required_before=False,
-            install_notes={
-                "en": "PasarGuard must be running. This wizard only changes the database backend.",
-                "fa": "PasarGuard باید در حال اجرا باشد. فقط دیتابیس تغییر می‌کند.",
-                "ru": "PasarGuard должен работать. Меняется только база данных.",
-            },
-        ),
-        supported_source_dbs=["sqlite", "mysql", "mariadb", "postgresql", "timescaledb"],
-    ),
 }
 
 DATABASE_TYPES = {
@@ -282,15 +148,7 @@ DATABASE_TYPES = {
     "mysql": {"name": {"en": "MySQL", "fa": "MySQL", "ru": "MySQL"}},
     "mariadb": {"name": {"en": "MariaDB", "fa": "MariaDB", "ru": "MariaDB"}},
     "postgresql": {"name": {"en": "PostgreSQL", "fa": "PostgreSQL", "ru": "PostgreSQL"}},
-    "timescaledb": {"name": {"en": "TimescaleDB (recommended)", "fa": "TimescaleDB (توصیه‌شده)", "ru": "TimescaleDB (рекомендуется)"}},
-}
-
-TARGET_DB_RECOMMENDATIONS = {
-    "sqlite": ["timescaledb", "postgresql", "mysql", "mariadb", "sqlite"],
-    "mysql": ["mysql", "mariadb", "timescaledb", "postgresql", "sqlite"],
-    "mariadb": ["mariadb", "mysql", "timescaledb", "postgresql", "sqlite"],
-    "postgresql": ["postgresql", "timescaledb", "mysql", "mariadb", "sqlite"],
-    "timescaledb": ["timescaledb", "postgresql", "mysql", "mariadb", "sqlite"],
+    "timescaledb": {"name": {"en": "TimescaleDB", "fa": "TimescaleDB", "ru": "TimescaleDB"}},
 }
 
 SUBSCRIPTION_LABELS = {

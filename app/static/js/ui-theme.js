@@ -1,12 +1,12 @@
 /* ==========================================================================
-   PGClockMG — Shared iOS UI Shell Helper (Theme, Language Dropdown,
+   RClockMG — Shared iOS UI Shell Helper (Theme, Language Dropdown,
    Restore Segmented Switch, Log Drawer Toggle, Backup Settings Hub)
    Non-invasive: preserves all existing DOM IDs and backend/wizard logic.
    ========================================================================== */
 (function () {
   'use strict';
 
-  var THEME_KEY = 'pgclockmg-theme';
+  var THEME_KEY = 'rclockmg-theme';
   var UI_COPY = {
     fa: {
       uploadTab: 'آپلود فایل',

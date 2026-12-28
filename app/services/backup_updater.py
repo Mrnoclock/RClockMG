@@ -18,13 +18,13 @@ import httpx
 from app.config import BACKUP_HOME
 from app.services.archive_guard import safe_extract_zip_file
 
-log = logging.getLogger("pgclockmg.backup_updater")
+log = logging.getLogger("rclockmg.backup_updater")
 
-GITHUB_OWNER = "Mrclocks"
-GITHUB_REPO = "PGClockMG"
+GITHUB_OWNER = "Mrnoclock"
+GITHUB_REPO = "RClockMG"
 GITHUB_API_LATEST = f"https://api.github.com/repos/{GITHUB_OWNER}/{GITHUB_REPO}/releases/latest"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}.git"
-SERVICE_NAME = os.environ.get("PG_BACKUP_SERVICE", "pg-backup")
+SERVICE_NAME = os.environ.get("R_BACKUP_SERVICE", "r-backup")
 
 _LOCK = threading.RLock()
 _CHECK_CACHE: dict[str, Any] = {"at": 0.0, "payload": None}
@@ -60,7 +60,7 @@ def _normalize_tag(tag: str | None) -> str:
 def _headers() -> dict[str, str]:
     return {
         "Accept": "application/vnd.github+json",
-        "User-Agent": "PGClockMG-Backup-Updater",
+        "User-Agent": "RClockMG-Backup-Updater",
         "X-GitHub-Api-Version": "2022-11-28",
     }
 
@@ -210,9 +210,9 @@ def _schedule_restart() -> bool:
             log.exception("failed to restart %s", SERVICE_NAME)
 
     if not shutil.which("systemctl"):
-        _append_log("systemctl not found — restart the pg-backup service manually")
+        _append_log("systemctl not found — restart the r-backup service manually")
         return False
-    threading.Thread(target=_restart, name="pg-backup-restart", daemon=True).start()
+    threading.Thread(target=_restart, name="r-backup-restart", daemon=True).start()
     return True
 
 
@@ -225,6 +225,13 @@ def _find_app_dir(extracted_root: Path) -> Path:
         if child.is_dir() and (child / "app").is_dir():
             return child / "app"
     raise RuntimeError("release archive missing app/")
+
+
+def _own_edition(app_dir: Path) -> Path:
+    """The PasarGuard edition is released under the same name; it cannot run beside Rebecca."""
+    if not (app_dir / "services" / "rebecca_ops.py").is_file():
+        raise RuntimeError("this release is not the Rebecca edition of RClockMG — nothing was changed")
+    return app_dir
 
 
 def _download_release_archive(tag: str, dest_zip: Path, *, timeout: float = 120.0) -> None:
@@ -374,7 +381,7 @@ def apply_update(*, current: str, target_tag: str | None = None) -> dict:
                 )
                 return
 
-            tmp = Path(tempfile.mkdtemp(prefix="pg-backup-update-", dir="/tmp"))
+            tmp = Path(tempfile.mkdtemp(prefix="r-backup-update-", dir="/tmp"))
             archive = tmp / "release.zip"
             extract_dir = tmp / "extracted"
             src_app: Path | None = None
@@ -384,11 +391,11 @@ def apply_update(*, current: str, target_tag: str | None = None) -> dict:
                 _download_release_archive(tag, archive)
                 _set_update_job(progress=40)
                 _append_log("Extracting archive…")
-                src_app = _extract_zip(archive, extract_dir)
+                src_app = _own_edition(_extract_zip(archive, extract_dir))
             except Exception as dl_exc:
                 _append_log(f"Zip download failed ({dl_exc})")
                 src = tmp / "src"
-                src_app = _clone_release_fallback(tag, src)
+                src_app = _own_edition(_clone_release_fallback(tag, src))
 
             assert src_app is not None
             _set_update_job(progress=50)
@@ -488,5 +495,5 @@ def apply_update(*, current: str, target_tag: str | None = None) -> dict:
             if tmp and tmp.exists():
                 shutil.rmtree(tmp, ignore_errors=True)
 
-    threading.Thread(target=_worker, name="pg-backup-update", daemon=True).start()
+    threading.Thread(target=_worker, name="r-backup-update", daemon=True).start()
     return get_update_job() or job

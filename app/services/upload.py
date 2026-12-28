@@ -27,7 +27,7 @@ def save_upload(
     cleanup_tmp = False
     cleanup_path: Path | None = None
     if isinstance(src_path, (bytes, bytearray)):
-        tmp_dir = Path(tempfile.mkdtemp(prefix="pg-upload-save-", dir=preferred_temp_dir()))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="r-upload-save-", dir=preferred_temp_dir()))
         src_tmp = tmp_dir / safe_upload_name(filename)
         src_tmp.write_bytes(bytes(src_path))
         src_path = src_tmp
@@ -75,8 +75,7 @@ def save_upload(
                 "error": zip_error,
             }
 
-        from app.services.secret_vault import upload_scope
-        analysis = analyze_upload_directory(dest_dir, vault_scope=upload_scope(upload_id))
+        analysis = analyze_upload_directory(dest_dir)
         detected = _legacy_detected(analysis)
 
         result = {
@@ -129,8 +128,7 @@ def get_upload_analysis(upload_id: str) -> dict | None:
     upload_dir = get_upload_dir(upload_id)
     if not upload_dir:
         return None
-    from app.services.secret_vault import upload_scope
-    return analyze_upload_directory(upload_dir, vault_scope=upload_scope(upload_id))
+    return analyze_upload_directory(upload_dir)
 
 
 def _legacy_detected(analysis: dict) -> dict:
@@ -150,7 +148,7 @@ def unlock_upload(upload_id: str, password: str) -> dict:
     locked = next((f for f in sorted(folder.iterdir()) if f.is_file() and is_encrypted(f)), None) if folder else None
     if not locked:
         raise FileNotFoundError("Upload not found")
-    work = Path(tempfile.mkdtemp(prefix="pg-unlock-", dir=preferred_temp_dir()))
+    work = Path(tempfile.mkdtemp(prefix="r-unlock-", dir=preferred_temp_dir()))
     try:
         result = save_upload(decrypt(locked, password, work / locked.name), locked.name, allow_large=True)
         shutil.rmtree(folder, ignore_errors=True)

@@ -38,18 +38,18 @@ def _env_int(name: str, default: int) -> int:
     return value if value > 0 else default
 
 
-MAX_UPLOAD_BYTES = _env_int("PG_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)
-MAX_OVERRIDE_UPLOAD_BYTES = _env_int("PG_MAX_OVERRIDE_UPLOAD_BYTES", DEFAULT_MAX_OVERRIDE_UPLOAD_BYTES)
-MAX_ZIP_FILES = _env_int("PG_MAX_ZIP_FILES", DEFAULT_MAX_ZIP_FILES)
-MAX_ZIP_ENTRY_BYTES = _env_int("PG_MAX_ZIP_ENTRY_BYTES", DEFAULT_MAX_ZIP_ENTRY_BYTES)
-MAX_ZIP_TOTAL_BYTES = _env_int("PG_MAX_ZIP_TOTAL_BYTES", DEFAULT_MAX_ZIP_TOTAL_BYTES)
-MAX_ZIP_RATIO = _env_int("PG_MAX_ZIP_RATIO", DEFAULT_MAX_ZIP_RATIO)
-MAX_PANEL_ZIP_RATIO = _env_int("PG_MAX_PANEL_ZIP_RATIO", DEFAULT_MAX_PANEL_ZIP_RATIO)
+MAX_UPLOAD_BYTES = _env_int("R_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)
+MAX_OVERRIDE_UPLOAD_BYTES = _env_int("R_MAX_OVERRIDE_UPLOAD_BYTES", DEFAULT_MAX_OVERRIDE_UPLOAD_BYTES)
+MAX_ZIP_FILES = _env_int("R_MAX_ZIP_FILES", DEFAULT_MAX_ZIP_FILES)
+MAX_ZIP_ENTRY_BYTES = _env_int("R_MAX_ZIP_ENTRY_BYTES", DEFAULT_MAX_ZIP_ENTRY_BYTES)
+MAX_ZIP_TOTAL_BYTES = _env_int("R_MAX_ZIP_TOTAL_BYTES", DEFAULT_MAX_ZIP_TOTAL_BYTES)
+MAX_ZIP_RATIO = _env_int("R_MAX_ZIP_RATIO", DEFAULT_MAX_ZIP_RATIO)
+MAX_PANEL_ZIP_RATIO = _env_int("R_MAX_PANEL_ZIP_RATIO", DEFAULT_MAX_PANEL_ZIP_RATIO)
 MAX_OVERRIDE_ZIP_ENTRY_BYTES = _env_int(
-    "PG_MAX_OVERRIDE_ZIP_ENTRY_BYTES", DEFAULT_MAX_OVERRIDE_ZIP_ENTRY_BYTES,
+    "R_MAX_OVERRIDE_ZIP_ENTRY_BYTES", DEFAULT_MAX_OVERRIDE_ZIP_ENTRY_BYTES,
 )
 MAX_OVERRIDE_ZIP_TOTAL_BYTES = _env_int(
-    "PG_MAX_OVERRIDE_ZIP_TOTAL_BYTES", DEFAULT_MAX_OVERRIDE_ZIP_TOTAL_BYTES,
+    "R_MAX_OVERRIDE_ZIP_TOTAL_BYTES", DEFAULT_MAX_OVERRIDE_ZIP_TOTAL_BYTES,
 )
 
 
@@ -84,12 +84,12 @@ def _ratio_too_high_message(ratio: int, limit: int, *, panel_backup: bool) -> st
         return (
             f"Zip compression ratio is too high ({ratio}× > {limit}×). "
             "This usually means a damaged download. Re-download the backup, "
-            "or raise PG_MAX_PANEL_ZIP_RATIO / PG_MAX_ZIP_RATIO on the server."
+            "or raise R_MAX_PANEL_ZIP_RATIO / R_MAX_ZIP_RATIO on the server."
         )
     return (
         f"Zip compression ratio is too high ({ratio}× > {limit}×) — possible zip bomb. "
         "If this is a real panel backup (large text dump / sparse sqlite), enable "
-        "«large upload» or raise PG_MAX_ZIP_RATIO / PG_MAX_PANEL_ZIP_RATIO on the server."
+        "«large upload» or raise R_MAX_ZIP_RATIO / R_MAX_PANEL_ZIP_RATIO on the server."
     )
 
 
@@ -149,7 +149,7 @@ def zip_total_limit_bytes(allow_large: bool = False) -> int:
 
 
 def looks_like_panel_backup_zip(path: str | Path | zipfile.ZipFile) -> bool:
-    """True when zip namelist looks like a PasarGuard/PGClock panel backup.
+    """True when zip namelist looks like a Rebecca/RClock panel backup.
 
     Used to auto-raise large-upload ceilings for legitimate panel dumps without
     weakening ratio / path-traversal bomb guards.
@@ -201,11 +201,11 @@ def _entry_too_large_message(filename: str, size: int, limit: int, *, allow_larg
     if allow_large:
         return (
             f"Zip entry too large: {filename} ({size_mb} MB > {limit_mb} MB). "
-            f"Raise PG_MAX_OVERRIDE_ZIP_ENTRY_BYTES (or PG_MAX_ZIP_ENTRY_BYTES) on the server."
+            f"Raise R_MAX_OVERRIDE_ZIP_ENTRY_BYTES (or R_MAX_ZIP_ENTRY_BYTES) on the server."
         )
     return (
         f"Zip entry too large: {filename} ({size_mb} MB > {limit_mb} MB). "
-        f"Enable «large upload» override in the wizard, or raise PG_MAX_ZIP_ENTRY_BYTES."
+        f"Enable «large upload» override in the wizard, or raise R_MAX_ZIP_ENTRY_BYTES."
     )
 
 
@@ -324,7 +324,7 @@ def safe_extract(
 # so a tar.gz renamed to ``.zip`` (Telegram ``backup_part_aa``) still opens.
 # ---------------------------------------------------------------------------
 
-ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".tgz", ".tar", ".gz")
+ARCHIVE_SUFFIXES = (".zip", ".tar.gz", ".tgz", ".tar", ".gz", ".rbbackup")
 
 
 def sniff_archive_kind(path: str | Path) -> str | None:

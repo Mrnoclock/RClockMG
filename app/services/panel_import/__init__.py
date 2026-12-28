@@ -1,4 +1,4 @@
-"""Importers for other panels: read their database, write a PasarGuard one.
+"""Importers for other panels: read their database, write a Rebecca one.
 
 Each importer module has ``matches(source)``, ``listen(source, env)`` (where its old
 subscription links were served) and ``convert(source, landing, files)``.
@@ -8,13 +8,13 @@ from __future__ import annotations
 
 from types import ModuleType
 
-from app.services.panel_import import hiddify, marzneshin, rebecca, remnawave, sui, xui
+from app.services.panel_import import hiddify, marzban, marzneshin, pasarguard, remnawave, sui, xui
 from app.services.panel_import.source_db import SourceDb
 
 # Order matters: the most specific schema is tried first.
 IMPORTERS: dict[str, ModuleType] = {
-    "remnawave": remnawave, "rebecca": rebecca, "marzneshin": marzneshin, "s-ui": sui, "3x-ui": xui,
-    "hiddify": hiddify,
+    "remnawave": remnawave, "pasarguard": pasarguard, "marzneshin": marzneshin, "s-ui": sui, "3x-ui": xui,
+    "hiddify": hiddify, "marzban": marzban,
 }
 
 

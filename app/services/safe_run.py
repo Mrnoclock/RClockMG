@@ -1,7 +1,7 @@
 """Run a panel-changing job so that a failure always leaves the old panel running.
 
 Order: logical safety backup → physical rollback point → attempt → (on error) put the
-old panel back → one automatic retry with stronger repair → on a second error put the
+old panel back → one automatic retry → on a second error put the
 old panel back for good.
 """
 
@@ -29,15 +29,13 @@ class SafetyBackupMissing(RuntimeError):
 
 # Repeating these cannot help: the input itself is unusable.
 _NO_RETRY = (
-    "unsupported cross-db", "unsupported backup database", "password required",
     "not a valid", "badzipfile", "no owner", "owner found", "no space left",
-    "not enough disk", "invalid input syntax", "error in your sql syntax",
-    "backup file is damaged",
+    "not enough disk", "backup file is damaged",
     # The file holds nothing to import.
     "database has no users", "holds no database file", "no database was uploaded",
     "no supported panel database", "has no inbound that xray", "dump missing",
     "database not found in backup", "no sqlite database found", "no .sql dump found",
-    "missing dump file", "database file missing", "unsafe ",
+    "unsafe ", "is damaged or incomplete", "newer rebecca than", "older than 1.0", "xray_config.json of marzban",
     # Not about the file, but the same on every try.
     "is not installed on this server", "must be installed manually", "nothing was replaced",
 )
@@ -62,7 +60,6 @@ async def run_with_rollback(
     The outcome of the rollback is stored on ``job.rollback`` for the API.
     """
     job.rollback = None
-    job.core_certs = None
     job.set_progress(0, "Creating safety backup...")
     job.log("Creating safety backup...")
     safety = await asyncio.to_thread(try_pre_restore_backup, job.log)
@@ -98,8 +95,6 @@ async def run_with_rollback(
                 if safety:
                     result["pre_restore_backup"] = safety
                 result["attempts"] = n
-                if job.core_certs:
-                    result["core_certs"] = job.core_certs
                 if point:
                     await asyncio.to_thread(rollback_point.prune, everything=True)
                 await asyncio.to_thread(cert_renewal.ensure, job.log)
@@ -116,9 +111,9 @@ async def run_with_rollback(
                 job.rollback = outcome
                 if not again or not outcome.get("ok"):
                     raise
-                job.log("Retrying automatically with stronger repair…")
+                job.log("Retrying automatically…")
                 job.progress = 0
-                job.set_progress(1, "Retrying with stronger repair...")
+                job.set_progress(1, "Trying again...")
         raise RuntimeError("unreachable")
     finally:
         # Old files not back yet: the marker stays so the next start tries again. Once they
@@ -149,34 +144,11 @@ async def recover_on_start() -> None:
     _recovery_job = job
     try:
         outcome = await asyncio.to_thread(recover_interrupted_job, job.log)
-        try:
-            await asyncio.to_thread(remove_leftovers)
-        except Exception as exc:  # noqa: BLE001 - only tidying up
-            job.log(f"Leftovers of an earlier job could not be removed: {exc}")
         job.result = {"rollback": outcome} if outcome else None
         job.status = "success" if not outcome or outcome.get("ok") else "error"
     except Exception as exc:
         job.log(f"Recovery failed: {exc}")
         job.status = "error"
-
-
-def remove_leftovers() -> None:
-    """Temporary databases of a job that was killed; no job runs while the wizard starts."""
-    import shutil
-    import subprocess
-
-    from app.services.db_switch import SWAP_ROOT
-    from app.services.panel_job_lock import is_panel_busy_locked
-
-    if is_panel_busy_locked():
-        return
-    names = subprocess.run(
-        ["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60,
-    ).stdout.split()
-    ours = [n for n in names if n.startswith(("pgclock-switch-", "pgmig-src-", "pgmig-pg-", "pgmig-mysql-"))]
-    if ours:
-        subprocess.run(["docker", "rm", "-f", "-v", *ours], capture_output=True, timeout=120)
-    shutil.rmtree(SWAP_ROOT, ignore_errors=True)
 
 
 def recover_interrupted_job(log: Callable[[str], None] = print) -> dict[str, Any] | None:

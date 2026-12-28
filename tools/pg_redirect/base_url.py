@@ -1,6 +1,6 @@
-"""Resolve live PasarGuard public base URL for redirect targets.
+"""Resolve live Rebecca public base URL for redirect targets.
 
-Reads ``/opt/pasarguard/.env`` (configurable) so when the panel domain or IP
+Reads ``/opt/rebecca/.env`` (configurable) so when the panel domain or IP
 changes later, redirects follow without reinstalling pg-redirect.
 """
 
@@ -141,12 +141,12 @@ def resolve_from_env_file(env_path: str | Path | None, fallback: str = "") -> st
 
 def resolve_live_base(
     *,
-    env_path: str | Path | None = "/opt/pasarguard/.env",
+    env_path: str | Path | None = "/opt/rebecca/.env",
     fallback: str = "",
     cache_key: str | None = None,
     ttl_sec: float = _CACHE_TTL_SEC,
 ) -> str:
-    """Prefer live PasarGuard .env (domain over IP); else fallback config base."""
+    """Prefer live Rebecca .env (domain over IP); else fallback config base."""
     key = cache_key or str(env_path or "")
     now = time.monotonic()
     cached = _CACHE.get(key)

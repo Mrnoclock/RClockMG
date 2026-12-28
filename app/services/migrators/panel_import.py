@@ -1,10 +1,10 @@
-"""Move another panel (3x-ui, x-ui, S-UI, Marzneshin, Rebecca, Remnawave) to PasarGuard.
+"""Move another panel (PasarGuard, Marzban, 3x-ui, x-ui, S-UI, Marzneshin, Remnawave, Hiddify) to Rebecca.
 
 1. Take the uploaded database, or read it from the panel installed on this server.
-2. Build a new PasarGuard database in SQLite from a copy of the installed one, keeping
+2. Build a new Rebecca database in SQLite from a copy of the installed one, keeping
    its admins, nodes and settings.
-3. Bring certificates along, then convert that file to the installed engine.
-4. Keep the old subscription links alive through pg-redirect.
+3. Bring certificates along, then write that file into the installed engine.
+4. Keep the old subscription links alive: Rebecca answers them itself or through r-redirect.
 """
 
 from __future__ import annotations
@@ -18,36 +18,26 @@ import sqlite3
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from app.config import BACKUP_DIR, PASARGUARD_DATA, PASARGUARD_ENV
-from app.services import certificates
+from app.config import BACKUP_DIR, REBECCA_DATA
+from app.panels import CREATE_ADMIN_CMD
+from app.services import certificates, core_certs, db_copy, rebecca_ops
 from app.services.detect_upload import identify_folder
-from app.services.env_migration import _parse_env_lines, _set_env_var_simple, panel_sub_path, read_env_var
+from app.services.env_migration import _parse_env_lines, _set_env_var_simple, read_env_var
 from app.services.migrators.import_base import ImportBase, detect_public_ip, host_points_to_this_server
 from app.services.panel_import import IMPORTERS, identify, live
-from app.services.panel_import.landing import Landing, as_json
+from app.services.panel_import.landing import Landing, as_json, token_is_valid
 from app.services.panel_import.source_db import SourceDb, candidates, close_source, open_source
-from app.services.native_migration import schema_upgrade
 from app.services.panel_job_lock import remember_undo
 from app.services.public_ip import is_public
-from app.services.sqlite_files import copy_sqlite
-
-# What the installed PasarGuard keeps. Users, groups, cores and hosts come from the import.
-_KEPT_TABLES = {
-    "alembic_version", "admin_roles", "admins", "admin_passkeys", "api_keys", "client_templates",
-    "jwt", "nodes", "settings", "system",
-}
 
 
 class PanelImportMigrator(ImportBase):
     async def run(self, params: dict) -> dict:
-        from app.services.pasarguard_ops import normalize_target_db
-
         job = self.job
-        target_db = normalize_target_db(params.get("target_db") or "sqlite")
-        params["target_db"] = self.params["target_db"] = target_db
-        if not PASARGUARD_ENV.is_file():
-            raise RuntimeError("PasarGuard is not installed on this server")
-        env_before = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
+        if not rebecca_ops.installed():
+            raise RuntimeError("Rebecca is not installed on this server")
+        target = rebecca_ops.database()
+        params["target_db"] = self.params["target_db"] = target.engine
         work = BACKUP_DIR / f"import-{job.job_id}"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
@@ -70,11 +60,12 @@ class PanelImportMigrator(ImportBase):
                 self._warn("private_address", ip=here)
             files["address"] = _public_host(old) or here
 
-            job.set_progress(20, "Preparing a new PasarGuard database...")
+            job.set_progress(20, "Preparing a new Rebecca database...")
             land = work / "new.sqlite3"
-            replaced = await self._base_database(env_before, land, keep_all=merge)
+            replaced = await asyncio.to_thread(self._base_database, target, land)
+            replaced = 0 if merge else replaced
 
-            job.set_progress(35, "Converting users, inbounds, hosts and groups...")
+            job.set_progress(35, "Converting users, inbounds, hosts and services...")
             summary = await asyncio.to_thread(self._convert, importer, source, land, files)
             await close_source(self, source)
             source = None
@@ -83,8 +74,9 @@ class PanelImportMigrator(ImportBase):
             links_map = summary.pop("mapping")
 
             job.set_progress(50, "Checking certificates...")
-            certs = {} if merge else await asyncio.to_thread(self._certificates, land, files["roots"])
+            certs = {} if merge else await asyncio.to_thread(core_certs.transfer, land, files["roots"], job.log)
             old_pair = await asyncio.to_thread(self._old_link_certificate, old, files["roots"])
+            keep_earlier = merge or self._older_links_still_fit(land)
 
             job.set_progress(58, "Stopping the panels...")
             if live.is_installed(panel):
@@ -92,41 +84,36 @@ class PanelImportMigrator(ImportBase):
                 if undo:
                     self.old_panel_stopped = True
                     self._warn("old_panel_stopped", panel=panel)
-            from app.services.native_migration.cross_db import _stop_panel
-
-            await _stop_panel(self)
-            redirect = bool(params.get("install_redirect", True) and links_map["mappings"])
+            await asyncio.to_thread(rebecca_ops.stop)
+            native = summary.pop("native") and self._answers_at_old_address(old, old_pair)
+            redirect = bool(params.get("install_redirect", True) and links_map and not native)
             if redirect and self._make_room_for_old_port(params, old) and merge:
-                # The panel's own links used the port that now belongs to pg-redirect.
-                own = panel_sub_path(env_before)
+                # The panel's own links used the port that now belongs to r-redirect.
+                own = summary["sub_path"]
                 links_map.setdefault("passthrough", []).append({"from": own, "to": own})
             mapping = work / "subscription_url_mapping.json"
             mapping.write_text(json.dumps(links_map, ensure_ascii=False), encoding="utf-8")
             self._adopt_certificate(params, old, old_pair)
-            env_snapshot = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-
-            job.set_progress(65, "Writing the new database...")
-            land_db = PASARGUARD_DATA / "db.sqlite3"
-            self._xui_source_clients = summary["total"]
-            await asyncio.to_thread(copy_sqlite, land, land_db)
-            if target_db != "sqlite":
-                job.set_progress(70, f"Converting to {target_db}...")
-                await self._convert_landed_sqlite_to_target(land_db, target_db, env_snapshot)
-            public = self._apply_redirect_public_base(
-                params, land_db, target_db, old_sub_host=old.get("domain") or "",
-            )
+            public = await asyncio.to_thread(self._apply_redirect_public_base, params, land, old_sub_host=old.get("domain") or "")
             certbot = public.get("certbot") or {}
 
-            job.set_progress(88, "Starting PasarGuard...")
-            await self._start_panel(target_db)
+            job.set_progress(65, f"Writing the new {target.engine} database...")
+            if links_map.get("mappings"):  # else the links are not listed one by one
+                self._xui_source_clients = summary["total"]
+            landed = rebecca_ops.Database("sqlite", path=str(land))
+            self.copy_stats = await asyncio.to_thread(db_copy.copy_rows, landed, target, job.log)
+
+            job.set_progress(88, "Starting Rebecca...")
+            await asyncio.to_thread(rebecca_ops.start)
             if undo and not await self._redirect_running():
                 # It takes the old panel's port, which the old panel needs if this fails.
-                undo.insert(0, ["systemctl", "disable", "--now", "pg-redirect"])
+                undo.insert(0, ["systemctl", "disable", "--now", "r-redirect"])
                 remember_undo(undo)
             links = await self._keep_old_links(
                 redirect, mapping, old, old_pair, public["base"], work,
-                more_certs=await asyncio.to_thread(self._more_certificates, old, files["roots"]), keep_earlier=merge,
+                more_certs=await asyncio.to_thread(self._more_certificates, old, files["roots"]), keep_earlier=keep_earlier,
             )
+            links["native"] = native
         except BaseException:
             if undo:
                 await asyncio.shield(asyncio.to_thread(live.switch_on, undo))
@@ -144,7 +131,7 @@ class PanelImportMigrator(ImportBase):
         if certbot.get("attempted") and not certbot.get("ok"):
             self._warn("certbot_failed", detail=str(certbot.get("error") or "")[-200:])
         job.set_progress(100, "Migration complete")
-        return self._result(panel, target_db, summary, certs, links, certbot, public["base"])
+        return self._result(panel, target.engine, summary, certs, links, certbot, public["base"])
 
     # ── source ───────────────────────────────────────────────────────
 
@@ -206,62 +193,23 @@ class PanelImportMigrator(ImportBase):
 
     # ── target database ──────────────────────────────────────────────
 
-    async def _base_database(self, env: str, land: Path, *, keep_all: bool = False) -> int:
-        """Current-schema SQLite holding what the installed panel keeps.
-
-        Returns how many users the installed panel had (they are replaced).
-        """
-        from app.services.db_switch import direct_database_url, upgrade_to_head
-        from app.services.native_migration.cross_db import _ensure_db_running
-        from app.services.native_migration.model_copy import exact_copy
-
-        url = f"sqlite+aiosqlite:///{land}"
-        await upgrade_to_head(self, url, land.parent)
-        blank = land.with_suffix(".blank")
-        await asyncio.to_thread(copy_sqlite, land, blank)
+    def _base_database(self, target: rebecca_ops.Database, land: Path) -> int:
+        """Current-schema SQLite with everything the installed panel holds. Returns its user count."""
+        fresh = db_copy.fresh_sqlite(land)
         try:
-            await _ensure_db_running(self, self.params["target_db"])
-            live_url = direct_database_url(env)
-            try:
-                await exact_copy(self, live_url, url, drop_bad_rows=True)
-            except Exception as exc:  # noqa: BLE001 - one repair, then the second error counts
-                if "alembic_version" in str(exc):
-                    raise
-                self.job.log(f"Reading the installed panel failed ({exc}); bringing its database up to date")
-                await upgrade_to_head(self, live_url, land.parent, tries=5)
-                await exact_copy(self, live_url, url, drop_bad_rows=True)
-        except Exception as exc:  # noqa: BLE001
-            # Only a panel that never started has no schema, and so nothing to keep.
-            if keep_all or "alembic_version" not in str(exc):
-                raise RuntimeError(
-                    "The installed PasarGuard's admins, nodes and settings could not be read, so nothing "
-                    f"was replaced: {exc}"
-                ) from exc
-            self.job.log("The installed panel has no data yet; starting from an empty one")
-            await asyncio.to_thread(copy_sqlite, blank, land)
-        blank.unlink(missing_ok=True)
-        if keep_all:
-            return 0
-        with sqlite3.connect(land) as db:
-            users = db.execute("SELECT count(*) FROM users").fetchone()[0]
-            tables = dict(db.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
-            if "user_templates" in tables:
-                templates = [str(n) for (n,) in db.execute("SELECT name FROM user_templates")]
-                if templates:  # they belong to groups that are replaced
-                    self._warn("templates_dropped", count=len(templates), items=", ".join(templates[:5]))
-            # A search index lives in side tables that triggers on the users keep right; emptying
-            # those by hand breaks it, and with it every later write to the users.
-            virtual = tuple(t for t, sql in tables.items() if (sql or "").upper().startswith("CREATE VIRTUAL"))
-            for table in tables:
-                if table in _KEPT_TABLES or table.startswith(("sqlite_", *virtual)):
-                    continue
-                db.execute(f'DELETE FROM "{table}"')
-        return users
+            # A panel that was updated but not started since still has the older schema.
+            rebecca_ops.migrate_up(target)
+            counts = db_copy.copy_rows(target, fresh)
+        except Exception as exc:
+            raise RuntimeError(
+                "The installed Rebecca's admins, nodes and settings could not be read, so nothing "
+                f"was replaced: {exc}"
+            ) from exc
+        return counts.get("users", 0)
 
     def _convert(self, importer, source: SourceDb, land: Path, files: dict) -> dict:
         merge = getattr(importer, "MERGES", False)
-        features = schema_upgrade.report_of(self.job).get("features") or {}
-        landing = Landing(land, merge=merge, server_ip=detect_public_ip(), features=features)
+        landing = Landing(land, merge=merge, server_ip=detect_public_ip())
         try:
             before = landing.counts()["users"]
             result = importer.convert(source, landing, files)
@@ -270,6 +218,8 @@ class PanelImportMigrator(ImportBase):
             landed = counts["users"] - before + landing.notes["already_here"]
             if landed != result["users"]:
                 raise RuntimeError(f"Only {landed} of {result['users']} users were converted")
+            if not counts["admins"]:
+                self._warn("no_admin", command=CREATE_ADMIN_CMD)
             if merge:
                 self._warn("inbounds_not_moved")
             elif not counts["inbounds"]:
@@ -277,32 +227,19 @@ class PanelImportMigrator(ImportBase):
             self.job.log("Converted: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
             for code, n in sorted(landing.notes.items()):
                 self.job.log(f"  note {code} × {n}: {', '.join(landing.samples.get(code) or [])}")
+            mapping = landing.link_mapping(
+                result.get("suffixes"), result.get("query_formats"),
+                tokens=result.get("tokens"), passthrough=result.get("passthrough") or (),
+            )
             return {
-                "users": landed, "total": counts["users"], "counts": counts,
-                "notes": dict(landing.notes), "samples": landing.samples,
-                "mapping": landing.link_mapping(
-                    result.get("suffixes"), result.get("query_formats"),
-                    sub_path=panel_sub_path(PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")),
-                    tokens=result.get("tokens"), passthrough=result.get("passthrough") or (),
-                ),
+                "users": landed, "total": counts["users"], "counts": counts, "sub_path": landing.sub_path(),
+                "notes": dict(landing.notes), "samples": landing.samples, "native": bool(result.get("native")),
+                "mapping": mapping if mapping["mappings"] or mapping.get("old_tokens") else {},
             }
         finally:
             landing.close()
 
     # ── certificates and ports ───────────────────────────────────────
-
-    def _certificates(self, land: Path, roots: list[Path]) -> dict[str, list[str]]:
-        """Copy every certificate the inbounds use and point the cores at the copies."""
-        total: dict[str, list[str]] = {}
-        with sqlite3.connect(land) as db:
-            for core_id, raw in db.execute("SELECT id, config FROM core_configs").fetchall():
-                config = json.loads(raw)
-                report = certificates.transfer(config, upload_roots=roots, log=self.job.log)
-                for kind, domains in report.items():
-                    total[kind] = sorted({*total.get(kind, []), *domains})
-                db.execute("UPDATE core_configs SET config=? WHERE id=?",
-                           (json.dumps(config, ensure_ascii=False), core_id))
-        return total
 
     def _old_link_certificate(self, old: dict, roots: list[Path]) -> tuple[Path, Path] | None:
         """The certificate clients already trust for the old subscription address."""
@@ -320,14 +257,14 @@ class PanelImportMigrator(ImportBase):
     def _trusted_pair(self, host: str, roots: list[Path]) -> tuple[Path, Path] | None:
         """Not the stand-in this import may just have made for an inbound of the same domain."""
         pair = certificates.find_pair(host, self._certificate_roots(roots))
-        if pair and certificates.cert_info(pair[0])["self_signed"] and pair[0].is_relative_to(PASARGUARD_DATA / "certs"):
+        if pair and certificates.cert_info(pair[0])["self_signed"] and pair[0].is_relative_to(REBECCA_DATA / "certs"):
             # A self-signed one that the old panel itself used is still better than none.
             return certificates.find_pair(host, [*roots, *certificates.KNOWN_ROOTS])
         return pair
 
     @staticmethod
     def _certificate_roots(roots: list[Path]) -> list[Path]:
-        return [*roots, PASARGUARD_DATA / "certs", *certificates.KNOWN_ROOTS]
+        return [*roots, REBECCA_DATA / "certs", *certificates.KNOWN_ROOTS]
 
     def _more_certificates(self, old: dict, roots: list[Path]) -> list[tuple[Path, Path]]:
         """For the other domains the old panel handed out links with."""
@@ -335,10 +272,10 @@ class PanelImportMigrator(ImportBase):
         return list(dict.fromkeys(p for p in found if p))
 
     def _adopt_certificate(self, params: dict, old: dict, pair: tuple[Path, Path] | None) -> None:
-        """Give PasarGuard the old panel's certificate when it has no working one itself."""
+        """Give Rebecca the old panel's certificate when it has no working one itself."""
         from app.services.subscription_prefix import write_ssl_env_paths
 
-        env = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
+        env = rebecca_ops.env_text()
         own = [Path(read_env_var(env, k) or "/-") for k in ("UVICORN_SSL_CERTFILE", "UVICORN_SSL_KEYFILE")]
         if not pair or certificates.pair_ok(*own):
             return
@@ -346,16 +283,16 @@ class PanelImportMigrator(ImportBase):
         host = _public_host(old) or next((n for n in sorted(names) if "*" not in n), "")
         if not host:
             return
-        cert, key = certificates.install_pair(*pair, host, PASARGUARD_DATA / "certs")
+        cert, key = certificates.install_pair(*pair, host, REBECCA_DATA / "certs")
         if write_ssl_env_paths(Path(cert), Path(key)):
-            self.job.log(f"PasarGuard had no certificate; it now uses the one of {host}")
+            self.job.log(f"Rebecca had no certificate; it now uses the one of {host}")
             self._warn("certificate_adopted", host=host)
             if not params.get("redirect_domain") and host_points_to_this_server(host):
                 params["redirect_domain"], params["redirect_scheme"] = host, "https"
 
     def _make_room_for_old_port(self, params: dict, old: dict) -> bool:
-        """Old links and PasarGuard may use the same port (8000): move PasarGuard."""
-        env = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
+        """Old links and Rebecca may use the same port (8000): move Rebecca."""
+        env = rebecca_ops.env_text()
         port = int(read_env_var(env, "UVICORN_PORT") or 8000)
         taken = {old["port"], *(old.get("extra_ports") or [])}
         if port not in taken:
@@ -367,10 +304,10 @@ class PanelImportMigrator(ImportBase):
         prefix = read_env_var(env, "SUBSCRIPTION_URL_PREFIX") or ""
         if re.search(rf":{port}(?=/|$)", prefix):
             env = _set_env_var_simple(env, "SUBSCRIPTION_URL_PREFIX", re.sub(rf":{port}(?=/|$)", f":{new}", prefix))
-        PASARGUARD_ENV.write_text(env, encoding="utf-8")
+        rebecca_ops.write_env(env)
         if int(params.get("redirect_port") or port) == port:
             params["redirect_port"] = new
-        self.job.log(f"Old links use port {port}: PasarGuard moves to port {new}")
+        self.job.log(f"Old links use port {port}: Rebecca moves to port {new}")
         self._warn("panel_port_moved", old=port, new=new)
         return True
 
@@ -382,10 +319,10 @@ class PanelImportMigrator(ImportBase):
         if not wanted:
             return links
         self.job.set_progress(95, "Keeping the old subscription links alive...")
-        from app.services.redirect_ops import _live_pg_redirect_ports
+        from app.services.redirect_ops import _live_r_redirect_ports
 
         wanted_ports = [old["port"], *(old.get("extra_ports") or [])]
-        ours = set(_live_pg_redirect_ports()) if await self._redirect_running() else set()
+        ours = set(_live_r_redirect_ports()) if await self._redirect_running() else set()
         ports = [p for p in wanted_ports if p in ours or await asyncio.to_thread(live.free_port, p)]
         if old["port"] not in ports:  # another program's port is never taken by force
             self._warn("redirect_port_busy", port=old["port"], base=base)
@@ -410,19 +347,45 @@ class PanelImportMigrator(ImportBase):
         links["messages"] = messages
         return links
 
-    async def _redirect_running(self) -> bool:
-        from app.services.redirect_ops import pg_redirect_is_active
+    @staticmethod
+    def _older_links_still_fit(land: Path) -> bool:
+        """Links of an even older panel led to the one that is moved now.
 
-        return await pg_redirect_is_active(self)
+        PasarGuard's and Marzban's key and user ids are taken over, so those tokens open in
+        Rebecca as well. Of any other panel they would not even pass the signature check.
+        """
+        from app.services.redirect_ops import CONFIG_DIR
+
+        try:
+            entries = json.loads((Path(CONFIG_DIR) / "mapping.json").read_text(encoding="utf-8"))["mappings"]
+            token = next(e["new_subscription_url"] for e in entries.values()).rstrip("/").rpartition("/")[2]
+        except (OSError, ValueError, LookupError, StopIteration, AttributeError, TypeError):
+            return False
+        with sqlite3.connect(land) as db:
+            secret = db.execute("SELECT subscription_secret_key FROM auth_secrets").fetchone()[0]
+        return token_is_valid(token, secret)
+
+    @staticmethod
+    def _answers_at_old_address(old: dict, pair: tuple[Path, Path] | None) -> bool:
+        """Rebecca opens links of its own family itself, when they reach it as before."""
+        tls = bool(pair or read_env_var(rebecca_ops.env_text(), "UVICORN_SSL_CERTFILE"))
+        # On a further port stands the web server that led to the old panel, unless it is free.
+        return old["port"] == rebecca_ops.port() and old["https"] == tls and not any(
+            live.port_is_free(p) for p in old.get("extra_ports") or ()
+        )
+
+    async def _redirect_running(self) -> bool:
+        from app.services.redirect_ops import r_redirect_is_active
+
+        return await r_redirect_is_active(self)
 
     # ── result ───────────────────────────────────────────────────────
 
     @staticmethod
     def _panel_local_only(base: str) -> bool:
-        """PasarGuard without a certificate listens on localhost; only a proxy in front helps."""
-        env = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-        has_cert = read_env_var(env, "UVICORN_SSL_CERTFILE") and read_env_var(env, "UVICORN_SSL_KEYFILE")
-        return not has_cert and base.startswith("http://")
+        """Nobody outside reaches it; only a web server in front helps."""
+        host = (read_env_var(rebecca_ops.env_text(), "UVICORN_HOST") or "").strip()
+        return host in ("127.0.0.1", "localhost", "::1") and base.startswith("http://")
 
     def _warn(self, code: str, **values) -> None:
         text = WARNINGS[code]
@@ -439,7 +402,6 @@ class PanelImportMigrator(ImportBase):
     def _result(
         self, panel: str, target_db: str, summary: dict, certs: dict, links: dict, certbot: dict, base: str,
     ) -> dict:
-        from app.services.pg_restore import build_transfer_summary
         from app.services.subscription_prefix import manual_cert_guide
 
         counts = getattr(self, "copy_stats", None) or summary["counts"]
@@ -452,12 +414,13 @@ class PanelImportMigrator(ImportBase):
         failed = certbot.get("attempted") and not certbot.get("ok")
         selftest = links.get("selftest")
         return {
-            "panel_url": self._get_panel_url(), "source_panel": panel, "subscription_mode": "redirect",
+            "panel_url": self._get_panel_url(), "source_panel": panel,
+            "subscription_mode": "native" if links.get("native") else "redirect",
             "redirect_installed": links["installed"], "redirect_port": links["port"],
             "redirect_path": links["path"], "redirect_domain": base,
             "redirect_scheme": "https" if links["https"] else "http", "target_db": target_db,
             "migrated_counts": counts, "verified_counts": counts,
-            "transfer_summary": build_transfer_summary(counts), "certificates": certs,
+            "transfer_summary": db_copy.summary(counts), "certificates": certs,
             "notes": [{"code": c, "count": n, "samples": summary["samples"].get(c) or []}
                       for c, n in summary["notes"].items()],
             "redirect_selftest": dict(selftest, summary=messages.get("summary") or {}) if selftest else None,
@@ -481,17 +444,17 @@ def _public_host(old: dict) -> str:
 
 def _unpack(upload: Path, box: Path) -> Path:
     """Folder with the uploaded files; archives inside it are opened too."""
-    from app.services.archive_guard import safe_extract_archive, sniff_archive_kind
+    from app.services.archive_guard import is_tar_or_zip, safe_extract_archive
 
     box.mkdir(parents=True, exist_ok=True)
     if upload.is_file():
-        if sniff_archive_kind(upload):
+        if is_tar_or_zip(upload):
             safe_extract_archive(upload, box)
         else:
             shutil.copy2(upload, box / upload.name)
         return box
     for n, item in enumerate(sorted(p for p in upload.rglob("*") if p.is_file())):
-        if item.name.endswith((".zip", ".tgz", ".tar", ".tar.gz")) and sniff_archive_kind(item):
+        if item.name.endswith((".zip", ".tgz", ".tar", ".tar.gz")) and is_tar_or_zip(item):
             inner = box / f"archive-{n}"
             inner.mkdir()
             safe_extract_archive(item, inner)
@@ -516,28 +479,28 @@ WARNINGS: dict[str, dict[str, str]] = {
         "{panel} روی همین سرور خاموش شد چون همان پورت‌ها را می‌گیرد. چیزی از آن حذف نشده است.",
         "{panel} на этом сервере остановлен: он занимает те же порты. Ничего не удалено."),
     "existing_users_replaced": _msg(
-        "PasarGuard already had {count} user(s); they were replaced. They are in the safety backup.",
-        "پاسارگارد از قبل {count} کاربر داشت که جایگزین شدند. نسخهٔ آن‌ها در بکاپ ایمنی هست.",
-        "В PasarGuard уже было пользователей: {count}. Они заменены и есть в страховочной копии."),
+        "Rebecca already had {count} user(s); they were replaced. They are in the safety backup.",
+        "ربکا از قبل {count} کاربر داشت که جایگزین شدند. نسخهٔ آن‌ها در بکاپ ایمنی هست.",
+        "В Rebecca уже было пользователей: {count}. Они заменены и есть в страховочной копии."),
     "panel_port_moved": _msg(
-        "Old links use port {old}, so PasarGuard now runs on port {new}. Open the panel with the new port.",
-        "لینک‌های قدیمی روی پورت {old} هستند، پس پاسارگارد به پورت {new} رفت. پنل را با پورت جدید باز کنید.",
-        "Старые ссылки используют порт {old}, поэтому PasarGuard теперь на порту {new}."),
+        "Old links use port {old}, so Rebecca now runs on port {new}. Open the panel with the new port.",
+        "لینک‌های قدیمی روی پورت {old} هستند، پس ربکا به پورت {new} رفت. پنل را با پورت جدید باز کنید.",
+        "Старые ссылки используют порт {old}, поэтому Rebecca теперь на порту {new}."),
     "certificate_adopted": _msg(
-        "PasarGuard had no certificate, so it now uses the old panel's certificate for {host}.",
-        "پاسارگارد سرتیفیکیت نداشت؛ حالا از سرتیفیکیت پنل قبلی برای {host} استفاده می‌کند.",
-        "У PasarGuard не было сертификата; теперь используется сертификат старой панели для {host}."),
+        "Rebecca had no certificate, so it now uses the old panel's certificate for {host}.",
+        "ربکا سرتیفیکیت نداشت؛ حالا از سرتیفیکیت پنل قبلی برای {host} استفاده می‌کند.",
+        "У Rebecca не было сертификата; теперь используется сертификат старой панели для {host}."),
     "certificate_replaced": _msg(
         "The original certificate files were not found; another valid certificate was used for: {items}.",
         "فایل اصلی سرتیفیکیت پیدا نشد؛ سرتیفیکیت معتبر دیگری برای این دامنه‌ها گذاشته شد: {items}.",
         "Исходные файлы сертификата не найдены; использован другой действующий для: {items}."),
     "certificate_self_signed": _msg(
         "No certificate found for {items}. A temporary self-signed one keeps the core running; "
-        "put the real files in /var/lib/pasarguard/certs/<domain>/ and restart the core.",
+        "put the real files in /var/lib/rebecca/certs/<domain>/ and restart the core.",
         "سرتیفیکیت {items} پیدا نشد. فعلاً یک گواهی موقت خودامضا گذاشته شد تا هسته کار کند؛ "
-        "فایل اصلی را در ‎/var/lib/pasarguard/certs/<دامنه>/‎ بگذارید و هسته را ری‌استارت کنید.",
+        "فایل اصلی را در ‎/var/lib/rebecca/certs/<دامنه>/‎ بگذارید و هسته را ری‌استارت کنید.",
         "Сертификат для {items} не найден. Временно установлен самоподписанный; положите настоящие "
-        "файлы в /var/lib/pasarguard/certs/<домен>/ и перезапустите ядро."),
+        "файлы в /var/lib/rebecca/certs/<домен>/ и перезапустите ядро."),
     "certificate_expired": _msg(
         "The certificate of {items} has expired — renew it.",
         "سرتیفیکیت {items} منقضی شده است — تمدیدش کنید.",
@@ -551,27 +514,19 @@ WARNINGS: dict[str, dict[str, str]] = {
         "همه‌چیز منتقل شد، ولی سرویس لینک‌های قدیمی بالا نیامد. {detail}",
         "Всё перенесено, но сервис старых ссылок не запустился. {detail}"),
     "panel_local_only": _msg(
-        "PasarGuard has no certificate, so it only answers on this server itself: subscription links, old and new, "
-        "do not open for users yet. Set a certificate for the panel, or put Nginx or Caddy with https in front of it.",
-        "پاسارگارد گواهی (سرتیفیکیت) ندارد و فقط از داخل همین سرور باز می‌شود؛ پس لینک‌های اشتراک، قدیمی و جدید، هنوز برای "
-        "کاربران باز نمی‌شوند. برای پنل گواهی تنظیم کنید یا Nginx یا Caddy با https جلوی آن بگذارید.",
-        "У PasarGuard нет сертификата, поэтому он отвечает только на самом сервере: ссылки подписки, старые и новые, "
-        "пока не открываются у пользователей. Задайте сертификат панели или поставьте перед ней Nginx или Caddy с https.",
-    ),
-    "redirect_port_busy": _msg(
-        "Old links use port {port}, which another program (usually a web server) holds. Everything else was moved. "
-        "To keep the old links, free the port and run the migration again. New links start with {base}.",
-        "لینک‌های قدیمی روی پورت {port} هستند که برنامهٔ دیگری (معمولاً وب‌سرور) گرفته است. بقیهٔ چیزها منتقل شد. "
-        "برای زنده ماندن لینک‌های قدیمی پورت را آزاد و مهاجرت را دوباره اجرا کنید. لینک‌های تازه با {base} شروع می‌شوند.",
-        "Старые ссылки используют порт {port}, занятый другой программой (обычно веб-сервером). Остальное перенесено. "
-        "Освободите порт и повторите миграцию. Новые ссылки начинаются с {base}."),
+        "Rebecca listens only on this server itself (UVICORN_HOST in .env), so subscription links, old and new, do not open "
+        "for users. Set it to 0.0.0.0, or put Nginx or Caddy with https in front of it.",
+        "ربکا فقط روی خود همین سرور گوش می‌دهد (UVICORN_HOST در .env)؛ پس لینک‌های اشتراک، قدیمی و جدید، برای کاربران باز "
+        "نمی‌شوند. آن را 0.0.0.0 کنید یا Nginx یا Caddy با https جلویش بگذارید.",
+        "Rebecca слушает только сам этот сервер (UVICORN_HOST в .env), ссылки подписки не откроются у пользователей. "
+        "Поставьте 0.0.0.0 или Nginx/Caddy с https перед ней."),
     "inbounds_not_moved": _msg(
-        "Hiddify has no fixed inbounds to move. Users are in the group “Hiddify”, connected to the inbounds "
-        "PasarGuard already has; add or change inbounds there.",
-        "هیدیفای اینباند ثابتی برای انتقال ندارد. کاربران در گروه «Hiddify» هستند و به اینباندهای فعلی پاسارگارد وصل‌اند؛ "
+        "Hiddify has no fixed inbounds to move. Users are in the service “Hiddify”, connected to the inbounds "
+        "Rebecca already has; add or change inbounds there.",
+        "هیدیفای اینباند ثابتی برای انتقال ندارد. کاربران در سرویس «Hiddify» هستند و به اینباندهای فعلی ربکا وصل‌اند؛ "
         "اینباندها را همان‌جا اضافه یا ویرایش کنید.",
-        "У Hiddify нет постоянных inbound для переноса. Пользователи в группе «Hiddify» и подключены к текущим "
-        "inbound PasarGuard; добавляйте и меняйте их там."),
+        "У Hiddify нет постоянных inbound для переноса. Пользователи в сервисе «Hiddify» и подключены к текущим "
+        "inbound Rebecca; добавляйте и меняйте их там."),
     "redirect_self_signed": _msg(
         "Old https links are served with a self-signed certificate; many apps refuse it. "
         "Add a valid certificate for the old domain and run the migration again.",
@@ -580,8 +535,8 @@ WARNINGS: dict[str, dict[str, str]] = {
         "Старые https-ссылки обслуживаются самоподписанным сертификатом; многие приложения его отклонят. "
         "Добавьте действующий сертификат старого домена и повторите миграцию."),
     "unsupported_inbound": _msg(
-        "{count} inbound(s) use a protocol PasarGuard's Xray core does not support and were left out: {items}.",
-        "{count} اینباند پروتکلی دارند که هستهٔ Xray پاسارگارد پشتیبانی نمی‌کند و منتقل نشدند: {items}.",
+        "{count} inbound(s) use a protocol Rebecca's Xray core does not support and were left out: {items}.",
+        "{count} اینباند پروتکلی دارند که هستهٔ Xray ربکا پشتیبانی نمی‌کند و منتقل نشدند: {items}.",
         "Inbound с неподдерживаемым протоколом пропущены ({count}): {items}."),
     "inbound_rebuilt": _msg(
         "xray_config.json was not found, so {count} inbound(s) were rebuilt from the database: {items}. "
@@ -603,9 +558,9 @@ WARNINGS: dict[str, dict[str, str]] = {
         "{count} کاربر UUID معتبر نداشتند و منتقل نشدند: {items}.",
         "Пользователи без корректного UUID пропущены ({count}): {items}."),
     "already_here": _msg(
-        "{count} user(s) were already in PasarGuard with the same UUID; they were kept and their old links renewed.",
-        "{count} کاربر با همین UUID از قبل در پاسارگارد بودند؛ دست نخوردند و لینک قدیمی‌شان دوباره وصل شد.",
-        "Пользователи с тем же UUID уже были в PasarGuard ({count}); они сохранены, старые ссылки обновлены."),
+        "{count} user(s) were already in Rebecca with the same UUID; they were kept and their old links renewed.",
+        "{count} کاربر با همین UUID از قبل در ربکا بودند؛ دست نخوردند و لینک قدیمی‌شان دوباره وصل شد.",
+        "Пользователи с тем же UUID уже были в Rebecca ({count}); они сохранены, старые ссылки обновлены."),
     "no_link_path": _msg(
         "The backup has no link path, so old subscription links may not open.",
         "مسیر لینک‌ها در بکاپ نیست؛ ممکن است لینک‌های قدیمی باز نشوند.",
@@ -615,39 +570,16 @@ WARNINGS: dict[str, dict[str, str]] = {
         "{count} کاربر که در پنل قبلی حذف شده بودند منتقل نشدند.",
         "Удалённые в старой панели пользователи не перенесены: {count}."),
     "renamed_user": _msg(
-        "{count} user name(s) were changed because PasarGuard cannot use them (not Latin, or the same as another); "
+        "{count} user name(s) were changed because Rebecca cannot use them (not Latin, or the same as another); "
         "the old name is in the note of the user: {items}.",
-        "نام {count} کاربر عوض شد چون پاسارگارد آن را قبول نمی‌کند (حروف غیرلاتین یا نام تکراری)؛ "
+        "نام {count} کاربر عوض شد چون ربکا آن را قبول نمی‌کند (حروف غیرلاتین یا نام تکراری)؛ "
         "نام قبلی در یادداشت کاربر است: {items}.",
-        "Изменено имён: {count} – PasarGuard их не принимает (не латиница или повтор); "
+        "Изменено имён: {count} – Rebecca их не принимает (не латиница или повтор); "
         "прежнее имя в заметке пользователя: {items}."),
-    "ss_method_changed": _msg(
-        "This PasarGuard has one Shadowsocks method for a whole inbound, not one for each user. {count} user(s) had "
-        "another method than the rest and must update their subscription: {items}.",
-        "در این نسخهٔ پاسارگارد متد شدوساکس برای کل اینباند یکی است، نه برای هر کاربر. {count} کاربر متد متفاوتی داشتند "
-        "و باید ساب را به‌روز کنند: {items}.",
-        "В этой версии PasarGuard метод Shadowsocks один на весь inbound. Пользователей с другим методом: {count}; "
-        "им нужно обновить подписку: {items}."),
     "host_mask_dropped": _msg(
-        "The noise or fragment of {count} host(s) is not valid for this PasarGuard and was left out: {items}.",
-        "نویز یا فرگمنت {count} هاست برای این نسخهٔ پاسارگارد معتبر نبود و منتقل نشد: {items}.",
-        "Noise или fragment недопустимы для этой версии PasarGuard и пропущены, хостов: {count}: {items}."),
-    "external_config_moved": _msg(
-        "This PasarGuard no longer reads EXTERNAL_CONFIG from .env. Put that link in the panel under "
-        "Settings, Subscription, external links.",
-        "این نسخهٔ پاسارگارد دیگر EXTERNAL_CONFIG را از ‎.env‎ نمی‌خواند. آن لینک را در پنل، بخش تنظیمات اشتراک، "
-        "در قسمت لینک‌های خارجی (external links) بگذارید.",
-        "Эта версия PasarGuard больше не читает EXTERNAL_CONFIG из .env. Добавьте ссылку в панели: "
-        "настройки подписки, внешние ссылки (external links)."),
-    "ss_password_extended": _msg(
-        "{count} Shadowsocks password(s) were too short for PasarGuard and were extended; "
-        "these users must update their subscription: {items}.",
-        "رمز شدوساکس {count} کاربر برای پاسارگارد کوتاه بود و بلندتر شد؛ این کاربران باید ساب را به‌روز کنند: {items}.",
-        "Пароли Shadowsocks были слишком короткими и удлинены ({count}); обновите подписку: {items}."),
-    "ss2022_password_changes": _msg(
-        "Shadowsocks-2022 keys are derived differently in PasarGuard; {count} user(s) must update their subscription.",
-        "کلید Shadowsocks-2022 در پاسارگارد طور دیگری ساخته می‌شود؛ {count} کاربر باید ساب را به‌روز کنند.",
-        "Ключи Shadowsocks-2022 в PasarGuard иные; пользователей, которым нужно обновить подписку: {count}."),
+        "The noise or fragment of {count} host(s) is not valid for this Rebecca and was left out: {items}.",
+        "نویز یا فرگمنت {count} هاست برای این نسخهٔ ربکا معتبر نبود و منتقل نشد: {items}.",
+        "Noise или fragment недопустимы для этой версии Rebecca и пропущены, хостов: {count}: {items}."),
     "private_address": _msg(
         "This server only knows its private address {ip}; its public one could not be found out. "
         "Check the address of hosts that have no domain.",
@@ -655,46 +587,102 @@ WARNINGS: dict[str, dict[str, str]] = {
         "آدرس هاست‌هایی را که دامنه ندارند بررسی کنید.",
         "Сервер знает только свой внутренний адрес {ip}; внешний определить не удалось. "
         "Проверьте адреса хостов без домена."),
-    "templates_dropped": _msg(
-        "{count} user template(s) of PasarGuard were removed, because their groups were replaced: {items}. "
-        "They are in the safety backup.",
-        "{count} قالب کاربری (User Template) پاسارگارد حذف شد، چون گروه‌هایشان جایگزین شدند: {items}. "
-        "نسخهٔ آن‌ها در بکاپ ایمنی هست.",
-        "Удалены шаблоны пользователей PasarGuard ({count}), так как их группы заменены: {items}. "
-        "Они есть в страховочной копии."),
     "user_without_inbound": _msg(
-        "{count} user(s) had no inbound PasarGuard supports. They were moved, but have no server until you give them "
-        "a group: {items}.",
-        "{count} کاربر روی هیچ اینباند قابل پشتیبانی نبودند. منتقل شدند، ولی تا گروه دیگری به آن‌ها ندهید سروری ندارند: {items}.",
+        "{count} user(s) had no inbound Rebecca supports. They were moved, but have no server until you give them "
+        "a service: {items}.",
+        "{count} کاربر روی هیچ اینباند قابل پشتیبانی نبودند. منتقل شدند، ولی تا سرویس دیگری به آن‌ها ندهید سروری ندارند: {items}.",
         "У пользователей ({count}) нет поддерживаемых inbound. Они перенесены, но без серверов, пока вы не дадите им "
-        "группу: {items}."),
+        "сервис: {items}."),
     "reset_period_dropped": _msg(
-        "PasarGuard resets traffic daily, weekly, monthly or yearly; other periods were dropped for {count} user(s): {items}.",
-        "پاسارگارد ریست روزانه، هفتگی، ماهانه و سالانه دارد؛ دورهٔ دیگر برای {count} کاربر حذف شد: {items}.",
+        "Rebecca resets traffic daily, weekly, monthly or yearly; other periods were dropped for {count} user(s): {items}.",
+        "ربکا ریست روزانه، هفتگی، ماهانه و سالانه دارد؛ دورهٔ دیگر برای {count} کاربر حذف شد: {items}.",
         "Нестандартный период сброса трафика убран у пользователей ({count}): {items}."),
     "rolling_month_reset": _msg(
-        "{count} user(s) had a rolling-month reset; PasarGuard counts 30 days from the last reset.",
-        "{count} کاربر ریست ماهانهٔ شناور داشتند؛ پاسارگارد ۳۰ روز از آخرین ریست می‌شمارد.",
+        "{count} user(s) had a rolling-month reset; Rebecca counts 30 days from the last reset.",
+        "{count} کاربر ریست ماهانهٔ شناور داشتند؛ ربکا ۳۰ روز از آخرین ریست می‌شمارد.",
         "Скользящий месячный сброс заменён 30-дневным: {count}."),
-    "ip_limit_dropped": _msg(
-        "The IP limit of {count} user(s) has no equivalent in PasarGuard and was not moved.",
-        "محدودیت IP برای {count} کاربر معادلی در پاسارگارد ندارد و منتقل نشد.",
-        "Лимит IP не имеет аналога в PasarGuard: {count}."),
-    "speed_limit_dropped": _msg(
-        "The speed limit of {count} user(s) has no equivalent in PasarGuard and was not moved.",
-        "محدودیت سرعت برای {count} کاربر معادلی در پاسارگارد ندارد و منتقل نشد.",
-        "Лимит скорости не имеет аналога в PasarGuard: {count}."),
     "routing_rule_needs_file": _msg(
-        "{count} routing rule(s) need a geo file PasarGuard does not have and were left out.",
-        "{count} قانون مسیریابی به فایل geo نیاز داشت که در پاسارگارد نیست و منتقل نشد.",
+        "{count} routing rule(s) need a geo file Rebecca does not have and were left out.",
+        "{count} قانون مسیریابی به فایل geo نیاز داشت که در ربکا نیست و منتقل نشد.",
         "Правила маршрутизации, требующие внешнего geo-файла, пропущены: {count}."),
     "admin_password_unusable": _msg(
         "These admins cannot log in with their old password and were not created: {items}. "
-        "Use the PasarGuard admin you already have.",
-        "رمز این ادمین‌ها در پاسارگارد قابل استفاده نیست و ساخته نشدند: {items}. با ادمین فعلی پاسارگارد وارد شوید.",
-        "Пароли этих админов не подходят, они не созданы: {items}. Используйте текущего админа PasarGuard."),
+        "Use the Rebecca admin you already have.",
+        "رمز این ادمین‌ها در ربکا قابل استفاده نیست و ساخته نشدند: {items}. با ادمین فعلی ربکا وارد شوید.",
+        "Пароли этих админов не подходят, они не созданы: {items}. Используйте текущего админа Rebecca."),
     "admin_kept": _msg(
-        "PasarGuard already had admin(s) with these names; they were kept with their current password: {items}.",
-        "ادمین‌هایی با این نام از قبل در پاسارگارد بودند و با رمز فعلی‌شان ماندند: {items}.",
+        "Rebecca already had admin(s) with these names; they were kept with their current password: {items}.",
+        "ادمین‌هایی با این نام از قبل در ربکا بودند و با رمز فعلی‌شان ماندند: {items}.",
         "Админы с такими именами уже были и сохранены с текущим паролем: {items}."),
+    "core_on_node": _msg(
+        "Rebecca has one main Xray configuration. {count} further one(s) were stored as switched-off nodes: {items}. "
+        "Install rebecca-node on a server, set its address there and switch the node on.",
+        "ربکا یک کانفیگ اصلی Xray دارد. {count} کانفیگ دیگر به‌صورت نود خاموش ذخیره شد: {items}. "
+        "روی سرورش rebecca-node نصب کنید، آدرسش را در همان نود بگذارید و روشنش کنید.",
+        "В Rebecca одна основная конфигурация Xray. Остальные ({count}) сохранены как выключенные узлы: {items}. "
+        "Установите rebecca-node на сервер, укажите адрес и включите узел."),
+    "no_admin": _msg(
+        "Rebecca has no admin yet, so nobody can log in. Run on the server: {command}",
+        "ربکا هنوز ادمینی ندارد و کسی نمی‌تواند وارد شود. روی سرور بزنید: {command}",
+        "В Rebecca ещё нет админа, войти нельзя. Выполните на сервере: {command}"),
+    "node_needs_install": _msg(
+        "{count} node(s) were moved switched off: {items}. The old panel's node program does not work with Rebecca, so "
+        "users connect only after you install rebecca-node on each server and switch the node on.",
+        "{count} نود به‌صورت خاموش منتقل شد: {items}. برنامهٔ نود پنل قبلی با ربکا کار نمی‌کند؛ تا روی هر سرور "
+        "rebecca-node نصب و نود را روشن نکنید، کاربران وصل نمی‌شوند.",
+        "Узлы перенесены выключенными ({count}): {items}. Программа узла старой панели не работает с Rebecca: пользователи "
+        "подключатся только после установки rebecca-node на каждый сервер и включения узла."),
+    "groups_joined": _msg(
+        "A Rebecca user has one service. {count} new service(s) were made for users with several groups: {items}.",
+        "هر کاربر ربکا یک سرویس دارد. برای کاربرانی که چند گروه داشتند {count} سرویس تازه ساخته شد: {items}.",
+        "У пользователя Rebecca один сервис. Для пользователей с несколькими группами создано сервисов: {count}: {items}."),
+    "inbound_without_host": _msg(
+        "{count} inbound(s) have no active host: {items}. In Rebecca users reach an inbound only through a host, so add one.",
+        "{count} اینباند هاست فعال ندارند: {items}. در ربکا کاربر فقط از راه هاست به اینباند می‌رسد؛ برایشان هاست بسازید.",
+        "Inbound без активного хоста ({count}): {items}. В Rebecca доступ к inbound идёт только через хост; добавьте его."),
+    "host_security_none": _msg(
+        "{count} host(s) had TLS switched off for clients. Rebecca always uses the security of the inbound: {items}.",
+        "{count} هاست TLS را برای کلاینت خاموش کرده بودند. ربکا همیشه امنیت خود اینباند را می‌گذارد: {items}.",
+        "У хостов ({count}) TLS для клиентов был отключён. Rebecca всегда берёт настройку inbound: {items}."),
+    "host_extras_dropped": _msg(
+        "Some client settings of {count} host(s) have no place in Rebecca and were left out: {items}.",
+        "بعضی تنظیمات کلاینت در {count} هاست معادلی در ربکا ندارد و منتقل نشد: {items}.",
+        "Часть клиентских настроек хостов ({count}) не имеет аналога в Rebecca: {items}."),
+    "host_mask_client_formats": _msg(
+        "{count} host(s) use fragment, noise or FinalMask: {items}. Rebecca gives no Clash and no sing-box subscription to "
+        "users of a service with such a host; v2ray clients work. Remove it from the host if you need those formats.",
+        "{count} هاست فرگمنت، نویز یا FinalMask دارند: {items}. ربکا به کاربران سرویسی که چنین هاستی دارد اشتراک Clash و "
+        "sing-box نمی‌دهد؛ کلاینت‌های v2ray کار می‌کنند. اگر آن فرمت‌ها را لازم دارید، این تنظیم را از هاست بردارید.",
+        "Хосты с fragment, noise или FinalMask ({count}): {items}. Rebecca не отдаёт подписку Clash и sing-box пользователям "
+        "сервиса с таким хостом; клиенты v2ray работают. Уберите настройку, если нужны эти форматы."),
+    "hwid_limit_dropped": _msg(
+        "The device (HWID) limit of {count} user(s) has no equivalent in Rebecca and was not moved.",
+        "محدودیت دستگاه (HWID) برای {count} کاربر معادلی در ربکا ندارد و منتقل نشد.",
+        "Лимит устройств (HWID) не имеет аналога в Rebecca: {count}."),
+    "wireguard_dropped": _msg(
+        "{count} user(s) had WireGuard. Rebecca makes its own WireGuard keys, so these connections were not moved.",
+        "{count} کاربر WireGuard داشتند. ربکا کلیدهای WireGuard خودش را می‌سازد؛ این اتصال‌ها منتقل نشد.",
+        "WireGuard был у пользователей: {count}. Rebecca создаёт свои ключи, эти подключения не перенесены."),
+    "core_dropped": _msg(
+        "{count} core(s) are not Xray cores and were left out: {items}.",
+        "{count} هسته از نوع Xray نبودند و منتقل نشدند: {items}.",
+        "Ядра другого типа, не Xray, пропущены ({count}): {items}."),
+    "inbound_was_excluded": _msg(
+        "{count} inbound(s) were hidden from the old panel. Rebecca manages the clients of every inbound, so clients "
+        "written there by hand are gone: {items}.",
+        "{count} اینباند از دید پنل قبلی پنهان بود. ربکا کلاینت‌های همهٔ اینباندها را خودش مدیریت می‌کند و کلاینت‌های "
+        "دستی آن‌ها حذف شد: {items}.",
+        "Inbound, скрытые от старой панели: {count}. Rebecca сама управляет клиентами, вписанные вручную удалены: {items}."),
+    "template_dropped": _msg(
+        "{count} user template(s) have no equivalent in Rebecca: {items}.",
+        "{count} قالب کاربری (User Template) معادلی در ربکا ندارد: {items}.",
+        "Шаблоны пользователей не имеют аналога в Rebecca ({count}): {items}."),
+    "next_plan_fixed_date": _msg(
+        "Rebecca stores a fixed end date for the next plan. For {count} user(s) it was counted from the end of the current one.",
+        "ربکا برای پلن بعدی تاریخ پایان ثابت نگه می‌دارد. برای {count} کاربر از پایان پلن فعلی حساب شد.",
+        "Rebecca хранит точную дату конца следующего плана. Для пользователей ({count}) она отсчитана от конца текущего."),
+    "admin_role_simplified": _msg(
+        "{count} admin(s) had a custom role and are standard admins now; check their permissions: {items}.",
+        "{count} ادمین نقش سفارشی داشتند و حالا ادمین معمولی هستند؛ دسترسی‌هایشان را بررسی کنید: {items}.",
+        "Админы с особой ролью ({count}) стали обычными; проверьте их права: {items}."),
 }

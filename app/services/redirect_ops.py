@@ -1,7 +1,8 @@
-"""Install and manage the native PGClockMG pg-redirect service (no GitHub downloads)."""
+"""Install and manage the native RClockMG r-redirect service (no GitHub downloads)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 import subprocess
@@ -9,22 +10,22 @@ import time
 import sys
 from pathlib import Path
 
-from app.config import BASE_DIR, PASARGUARD_ENV, TOOLS_DIR
+from app.config import BASE_DIR, REBECCA_ENV, TOOLS_DIR
 
 # POSIX paths as strings so Windows-hosted unit tests don't rewrite separators
-INSTALL_ROOT = "/opt/pg-redirect"
-CONFIG_DIR = "/etc/pg-redirect"
-SERVICE_NAME = "pg-redirect"
+INSTALL_ROOT = "/opt/r-redirect"
+CONFIG_DIR = "/etc/r-redirect"
+SERVICE_NAME = "r-redirect"
 SERVICE_FILE = f"/etc/systemd/system/{SERVICE_NAME}.service"
-SERVICE_USER = "pgredirect"
+SERVICE_USER = "rredirect"
 
 
-def bundled_pg_redirect_src() -> Path | None:
-    """Locate tools/pg_redirect shipped with the wizard."""
+def bundled_r_redirect_src() -> Path | None:
+    """Locate tools/r_redirect shipped with the wizard."""
     candidates = [
-        TOOLS_DIR / "pg_redirect",
-        BASE_DIR / "tools" / "pg_redirect",
-        Path(__file__).resolve().parents[2] / "tools" / "pg_redirect",
+        TOOLS_DIR / "r_redirect",
+        BASE_DIR / "tools" / "r_redirect",
+        Path(__file__).resolve().parents[2] / "tools" / "r_redirect",
     ]
     for path in candidates:
         if (path / "__main__.py").is_file() and (path / "server.py").is_file():
@@ -32,8 +33,8 @@ def bundled_pg_redirect_src() -> Path | None:
     return None
 
 
-def _ensure_pg_redirect_importable(src: Path | None = None) -> None:
-    root = (src or bundled_pg_redirect_src())
+def _ensure_r_redirect_importable(src: Path | None = None) -> None:
+    root = (src or bundled_r_redirect_src())
     if not root:
         return
     parent = str(root.parent)
@@ -42,7 +43,7 @@ def _ensure_pg_redirect_importable(src: Path | None = None) -> None:
 
 
 def _load_pem_pair(cert: str, key: str) -> tuple[str, str] | None:
-    """Load cert/key from PEM text or filesystem paths (incl. PasarGuard remaps).
+    """Load cert/key from PEM text or filesystem paths (incl. Rebecca remaps).
 
     Returns ``None`` when no usable pair exists — never an empty tuple, which is
     truthy and used to stop the TLS fallback chain (→ plain-HTTP redirect for
@@ -88,13 +89,13 @@ def generate_self_signed_pem(
     """Create a short-lived self-signed cert so https://IP:subPort still handshakes.
 
     ``san_hosts`` may list extra DNS/IP names (Hiddify subscription domains) so
-    clients hitting old hostnames still complete TLS after pg-redirect takes :443.
+    clients hitting old hostnames still complete TLS after r-redirect takes :443.
     """
     cn = (common_name or "127.0.0.1").strip() or "127.0.0.1"
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    cert_path = work_dir / "pg-redirect-self.crt"
-    key_path = work_dir / "pg-redirect-self.key"
+    cert_path = work_dir / "r-redirect-self.crt"
+    key_path = work_dir / "r-redirect-self.key"
     openssl = shutil.which("openssl")
     if not openssl:
         return None
@@ -118,7 +119,7 @@ def generate_self_signed_pem(
     # CN must be a single name; prefer first DNS-looking host
     cn_final = next((h for h in hosts if not _is_ipv4(h)), hosts[0])
 
-    conf = work_dir / "pg-redirect-openssl.cnf"
+    conf = work_dir / "r-redirect-openssl.cnf"
     conf.write_text(
         f"""[req]
 distinguished_name = req_distinguished_name
@@ -172,14 +173,14 @@ def resolve_redirect_tls(
     san_hosts: list[str] | None = None,
     prefer_given: bool = False,
 ) -> tuple[str, str, str]:
-    """Resolve TLS material for pg-redirect.
+    """Resolve TLS material for r-redirect.
 
-    Prefer **PasarGuard** certs first so ``https://IP:subPort`` presents the same
+    Prefer **Rebecca** certs first so ``https://IP:subPort`` presents the same
     certificate clients already see on the panel (avoids random self-signed /
     stale x-ui paths after migrate). Fallback order:
 
-    1. PasarGuard ``UVICORN_SSL_*``
-    2. Files under PasarGuard ``certs/``
+    1. Rebecca ``UVICORN_SSL_*``
+    2. Files under Rebecca ``certs/``
     3. The given old-panel paths (if still on disk)
     4. Self-signed (only when ``want_ssl``) with optional SAN hosts
 
@@ -192,19 +193,19 @@ def resolve_redirect_tls(
             return pair[0], pair[1], "old-link-certificate"
 
     text = env_text or ""
-    if not text and PASARGUARD_ENV.exists():
+    if not text and REBECCA_ENV.exists():
         try:
-            text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
+            text = REBECCA_ENV.read_text(encoding="utf-8", errors="ignore")
         except Exception:
             text = ""
     if text:
         from app.services.env_migration import read_env_var
 
-        pg_cert = (read_env_var(text, "UVICORN_SSL_CERTFILE") or "").strip()
-        pg_key = (read_env_var(text, "UVICORN_SSL_KEYFILE") or "").strip()
-        pair = _load_pem_pair(pg_cert, pg_key)
+        r_cert = (read_env_var(text, "UVICORN_SSL_CERTFILE") or "").strip()
+        r_key = (read_env_var(text, "UVICORN_SSL_KEYFILE") or "").strip()
+        pair = _load_pem_pair(r_cert, r_key)
         if pair:
-            return pair[0], pair[1], "pasarguard-uvicorn-ssl"
+            return pair[0], pair[1], "rebecca-uvicorn-ssl"
 
     try:
         from app.services.env_migration import _find_ssl_pair_under_certs
@@ -215,7 +216,7 @@ def resolve_redirect_tls(
             return (
                 c.read_text(encoding="utf-8", errors="ignore"),
                 k.read_text(encoding="utf-8", errors="ignore"),
-                "pasarguard-certs-dir",
+                "rebecca-certs-dir",
             )
     except Exception:
         pass
@@ -242,7 +243,7 @@ def _as_pem_pair(ssl_cert: str, ssl_key: str) -> tuple[str, str]:
     key = (ssl_key or "").strip()
     if not cert or not key:
         return "", ""
-    # PEM may be embedded in .env (PasarGuard) — must not treat as a path.
+    # PEM may be embedded in .env (Rebecca) — must not treat as a path.
     if "BEGIN" in cert and "BEGIN" in key:
         return cert, key
     # Only probe short path-like strings; long blobs are never filenames.
@@ -267,16 +268,16 @@ def build_runtime_config(
     panel: str = "x-ui",
     ssl_cert: str = "",
     ssl_key: str = "",
-    pasarguard_env: str = "",
+    rebecca_env: str = "",
     extra_ports: list[int] | None = None,
 ) -> dict:
     cert_pem, key_pem = _as_pem_pair(ssl_cert, ssl_key)
-    from app.config import PASARGUARD_ENV
+    from app.config import REBECCA_ENV
 
-    env_path = (pasarguard_env or str(PASARGUARD_ENV)).strip() or "/opt/pasarguard/.env"
+    env_path = (rebecca_env or str(REBECCA_ENV)).strip() or "/opt/rebecca/.env"
 
-    _ensure_pg_redirect_importable()
-    from pg_redirect.config import build_config_dict
+    _ensure_r_redirect_importable()
+    from r_redirect.config import build_config_dict
 
     return build_config_dict(
         listen_port=listen_port,
@@ -284,7 +285,7 @@ def build_runtime_config(
         panel=panel,
         ssl_cert_pem=cert_pem,
         ssl_key_pem=key_pem,
-        pasarguard_env=env_path,
+        rebecca_env=env_path,
         extra_ports=extra_ports,
     )
 
@@ -356,10 +357,10 @@ def _systemd_unit(
 ) -> str:
     """Build systemd unit text.
 
-    Hiddify listens on :443. An unprivileged ``User=pgredirect`` cannot bind
+    Hiddify listens on :443. An unprivileged ``User=rredirect`` cannot bind
     ports <1024 (EACCES), so privileged installs run as root and also declare
     CAP_NET_BIND_SERVICE. Unprivileged ports (typical 3x-ui ~2096) keep the
-    dedicated ``pgredirect`` user unchanged.
+    dedicated ``rredirect`` user unchanged.
     """
     if need_privileged_bind:
         user = "root"
@@ -372,7 +373,7 @@ def _systemd_unit(
         grp = group or user
         caps = ""
     return f"""[Unit]
-Description=PGClockMG subscription URL redirect (pg-redirect)
+Description=RClockMG subscription URL redirect (r-redirect)
 After=network.target
 
 [Service]
@@ -381,7 +382,7 @@ User={user}
 Group={grp}
 {caps}WorkingDirectory={INSTALL_ROOT}
 Environment=PYTHONPATH={INSTALL_ROOT}
-ExecStart=/usr/bin/python3 -m pg_redirect --config {CONFIG_DIR}/config.json --map {CONFIG_DIR}/mapping.json
+ExecStart=/usr/bin/python3 -m r_redirect --config {CONFIG_DIR}/config.json --map {CONFIG_DIR}/mapping.json
 Restart=always
 RestartSec=3s
 StandardOutput=journal
@@ -436,18 +437,18 @@ fi
 if ! id "$SVC_USER" >/dev/null 2>&1; then
   if id nobody >/dev/null 2>&1; then
     SVC_USER=nobody
-    echo "pg-redirect: using nobody (useradd/adduser unavailable)"
+    echo "r-redirect: using nobody (useradd/adduser unavailable)"
   else
     SVC_USER=root
-    echo "pg-redirect: using root (no unprivileged user available)"
+    echo "r-redirect: using root (no unprivileged user available)"
   fi
 fi
 SVC_GROUP="$(_resolve_svc_group "$SVC_USER")"
-echo "pg-redirect runtime user=$SVC_USER group=$SVC_GROUP"
+echo "r-redirect runtime user=$SVC_USER group=$SVC_GROUP"
 '''
 
 
-async def install_pg_redirect(
+async def install_r_redirect(
     migrator,
     mapping_file: Path,
     *,
@@ -463,7 +464,7 @@ async def install_pg_redirect(
     keep_earlier: bool = False,
     config_dir: str | Path = CONFIG_DIR,
 ) -> tuple[bool, str]:
-    """Install/update native pg-redirect from bundled sources. No network required.
+    """Install/update native r-redirect from bundled sources. No network required.
 
     ``config_override``: use this runtime config as-is (restore from backup).
     ``more_certs``: certificates of further host names in the old links.
@@ -471,19 +472,19 @@ async def install_pg_redirect(
     ``keep_earlier``: the links and ports of the installed service stay next to the new ones.
     When the new service does not start, the previous one is put back.
     Never stops other services: the caller has made sure the listen ports are free or
-    already held by pg-redirect.
+    already held by r-redirect.
     """
     mapping = Path(mapping_file)
     if not mapping.is_file():
         return False, "mapping file missing"
 
-    src = bundled_pg_redirect_src()
+    src = bundled_r_redirect_src()
     if not src:
-        return False, "bundled tools/pg_redirect not found — reinstall PGClockMG"
+        return False, "bundled tools/r_redirect not found — reinstall RClockMG"
 
-    _ensure_pg_redirect_importable(src)
+    _ensure_r_redirect_importable(src)
     try:
-        from pg_redirect.mapping import normalize_mapping_file
+        from r_redirect.mapping import normalize_mapping_file
 
         normalize_mapping_file(mapping, redirect_base=redirect_base)
     except Exception as e:
@@ -499,7 +500,7 @@ async def install_pg_redirect(
             extras.append(pi)
 
     if config_override:
-        cfg = {**config_override, "pasarguard_env": str(PASARGUARD_ENV)}
+        cfg = {**config_override, "rebecca_env": str(REBECCA_ENV)}
         wanted = [int(listen_port), *extras]
         known = {x["port"]: x for x in listeners_of(cfg)}
         cfg = use_listeners(cfg, [known.get(p) or {"port": p, "certs": []} for p in wanted])
@@ -526,7 +527,7 @@ async def install_pg_redirect(
         try:
             earlier = json.loads((Path(config_dir) / "config.json").read_text(encoding="utf-8"))
             links = json.loads((Path(config_dir) / "mapping.json").read_text(encoding="utf-8"))
-            from pg_redirect.mapping import merge_mappings
+            from r_redirect.mapping import merge_mappings
 
             merged = merge_mappings(links, json.loads(mapping.read_text(encoding="utf-8")))
             cfg = use_listeners(cfg, merge_listeners(listeners_of(cfg), listeners_of(earlier), migrator.job.log))
@@ -537,11 +538,11 @@ async def install_pg_redirect(
         except (OSError, ValueError, KeyError, TypeError) as exc:
             return False, f"the links of the earlier import could not be read, so nothing was replaced: {exc}"
     extras = list(cfg["extra_ports"])
-    work_cfg = mapping.parent / "pg-redirect-config.json"
+    work_cfg = mapping.parent / "r-redirect-config.json"
     work_cfg.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
     ssl_on = bool(cfg.get("ssl", {}).get("enabled"))
     migrator.job.log(
-        f"pg-redirect config: port={listen_port}"
+        f"r-redirect config: port={listen_port}"
         + (f"+{extras}" if extras else "")
         + f" redirect_base={redirect_base} ssl={ssl_on}"
     )
@@ -550,12 +551,12 @@ async def install_pg_redirect(
     privileged = needs_privileged_bind(all_ports)
     if privileged:
         migrator.job.log(
-            "pg-redirect: privileged listen port detected "
+            "r-redirect: privileged listen port detected "
             f"({[p for p in all_ports if p < 1024]}) — service will run as root "
             "so bind on :443 succeeds (3x-ui unprivileged ports unchanged)"
         )
 
-    unit_path = mapping.parent / "pg-redirect.service"
+    unit_path = mapping.parent / "r-redirect.service"
     # Placeholders replaced on the server after resolving the runtime user.
     # For privileged ports the unit is already rooted; sed still no-ops harmlessly.
     unit_path.write_text(
@@ -572,15 +573,15 @@ async def install_pg_redirect(
     priv_override = ""
     if privileged:
         priv_override = '''
-# Ports <1024 cannot be bound by User=pgredirect (EACCES). Force root.
+# Ports <1024 cannot be bound by User=rredirect (EACCES). Force root.
 SVC_USER=root
 SVC_GROUP=root
-echo "pg-redirect: forcing runtime user=root for privileged listen port"
+echo "r-redirect: forcing runtime user=root for privileged listen port"
 '''
 
     script = f'''set -euo pipefail
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "pg-redirect install requires root" >&2
+  echo "r-redirect install requires root" >&2
   exit 1
 fi
 command -v python3 >/dev/null || {{ echo "python3 missing" >&2; exit 1; }}
@@ -589,7 +590,7 @@ command -v systemctl >/dev/null || {{ echo "systemctl missing" >&2; exit 1; }}
 # Until everything works, the previous service can come back.
 PREV="$(mktemp -d)"
 WAS_ACTIVE="$(systemctl is-active {SERVICE_NAME} 2>/dev/null || true)"
-PARTS=("{INSTALL_ROOT}/pg_redirect" "{CONFIG_DIR}/mapping.json" "{CONFIG_DIR}/config.json" "{SERVICE_FILE}")
+PARTS=("{INSTALL_ROOT}/r_redirect" "{CONFIG_DIR}/mapping.json" "{CONFIG_DIR}/config.json" "{SERVICE_FILE}")
 for n in "${{!PARTS[@]}}"; do
   if [[ -e "${{PARTS[$n]}}" ]]; then cp -a "${{PARTS[$n]}}" "$PREV/$n"; fi
 done
@@ -603,7 +604,7 @@ finish() {{
       done
       systemctl daemon-reload || true
       if [[ "$WAS_ACTIVE" == active ]]; then systemctl restart {SERVICE_NAME} || true; fi
-      echo "pg-redirect: the previous service was put back" >&2
+      echo "r-redirect: the previous service was put back" >&2
     else
       systemctl disable --now {SERVICE_NAME} >/dev/null 2>&1 || true
     fi
@@ -615,9 +616,9 @@ trap finish EXIT
 
 SRC="{src}"
 install -d -m 0755 "{INSTALL_ROOT}"
-rm -rf "{INSTALL_ROOT}/pg_redirect"
-cp -a "$SRC" "{INSTALL_ROOT}/pg_redirect"
-test -f "{INSTALL_ROOT}/pg_redirect/__main__.py"
+rm -rf "{INSTALL_ROOT}/r_redirect"
+cp -a "$SRC" "{INSTALL_ROOT}/r_redirect"
+test -f "{INSTALL_ROOT}/r_redirect/__main__.py"
 
 {user_snippet}
 {priv_override}
@@ -631,7 +632,7 @@ chmod 0640 "{CONFIG_DIR}/mapping.json" "{CONFIG_DIR}/config.json"
 sed -e "s/__USER__/${{SVC_USER}}/g" -e "s/__GROUP__/${{SVC_GROUP}}/g" \\
   "{unit_path}" > "{SERVICE_FILE}"
 chmod 0644 "{SERVICE_FILE}"
-echo "pg-redirect unit file identity:"
+echo "r-redirect unit file identity:"
 grep -E '^(User|Group|AmbientCapabilities|CapabilityBoundingSet)=' "{SERVICE_FILE}" || true
 
 timeout 10 systemctl disable --now redirect-server 2>/dev/null || true
@@ -640,14 +641,14 @@ systemctl enable {SERVICE_NAME}
 systemctl restart {SERVICE_NAME}
 sleep 1
 if ! systemctl is-active --quiet {SERVICE_NAME}; then
-  echo "pg-redirect failed to start:" >&2
+  echo "r-redirect failed to start:" >&2
   systemctl status {SERVICE_NAME} --no-pager -l || true
   journalctl -u {SERVICE_NAME} -n 100 --no-pager || true
   echo "Processes still listening on :{int(listen_port)}:" >&2
   timeout 3 ss -lntp 2>/dev/null | grep -E ":{int(listen_port)}\\b" || true
   exit 1
 fi
-echo "pg-redirect runtime User=$(systemctl show -p User --value {SERVICE_NAME} 2>/dev/null || true)"
+echo "r-redirect runtime User=$(systemctl show -p User --value {SERVICE_NAME} 2>/dev/null || true)"
 
 python3 - <<PY
 import socket, ssl, sys
@@ -666,7 +667,7 @@ for port, ssl_on in {probes!r}:
         if "200" not in data.split("\\r\\n", 1)[0]:
             print("healthz bad response on port", port, data[:120], file=sys.stderr)
             sys.exit(1)
-        print("pg-redirect healthz ok on port", port, "ssl=", ssl_on)
+        print("r-redirect healthz ok on port", port, "ssl=", ssl_on)
     except Exception as e:
         print("healthz failed on port", port, e, file=sys.stderr)
         sys.exit(1)
@@ -682,13 +683,13 @@ for port in {" ".join(str(p) for p, _tls in probes)}; do
   fi
 done
 
-echo "pg-redirect active on port {int(listen_port)} as $SVC_USER"
+echo "r-redirect active on port {int(listen_port)} as $SVC_USER"
 '''
 
     ok, out = await migrator._run_cmd(["bash", "-c", script], timeout=180)
     if ok:
         migrator.job.log(
-            "pg-redirect installed — old subscription paths → PasarGuard /sub/{token}"
+            "r-redirect installed — old subscription paths → Rebecca /sub/{token}"
         )
         return True, ""
     detail = (out or "")[-1200:]
@@ -697,13 +698,13 @@ echo "pg-redirect active on port {int(listen_port)} as $SVC_USER"
     if "permission denied" in low or "errno 13" in low or "eacces" in low:
         detail += (
             " — cannot bind privileged port as unprivileged user; "
-            "pg-redirect must run as root (or with CAP_NET_BIND_SERVICE) on :443."
+            "r-redirect must run as root (or with CAP_NET_BIND_SERVICE) on :443."
         )
-    migrator.job.log(f"pg-redirect install failed: {detail}")
+    migrator.job.log(f"r-redirect install failed: {detail}")
     return False, detail
 
 
-async def pg_redirect_is_active(migrator) -> bool:
+async def r_redirect_is_active(migrator) -> bool:
     _ok, out = await migrator._run_cmd(
         ["bash", "-c", f"systemctl is-active {SERVICE_NAME} 2>/dev/null || true"],
         timeout=15,
@@ -712,14 +713,11 @@ async def pg_redirect_is_active(migrator) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Self-test: prove old subscription links still reach PasarGuard (read-only).
+# Self-test: prove old subscription links still reach Rebecca (read-only).
 # ---------------------------------------------------------------------------
 
-# PasarGuard ``/sub/{token}/{client_type}`` values (ConfigFormat).
-_PG_CLIENT_TYPES = (
-    "links", "links_base64", "xray", "wireguard", "sing_box",
-    "clash", "clash_meta", "outline",
-)
+# Rebecca ``/sub/{token}/{client_type}`` values.
+_CLIENT_TYPES = ("clash", "clash-meta", "sing-box", "v2ray", "v2ray-json", "xray-json", "outline", "info")
 _SELFTEST_UA = "v2rayNG/1.10.0"
 
 
@@ -736,7 +734,7 @@ def _token_base_path(path: str) -> str:
     """``/sub/TOKEN/xray`` → ``/sub/TOKEN``; ``/sub/TOKEN`` unchanged."""
     p = (path or "").rstrip("/")
     head, _, last = p.rpartition("/")
-    if head and last in _PG_CLIENT_TYPES:
+    if head and last in _CLIENT_TYPES:
         return head
     return p
 
@@ -796,7 +794,7 @@ def _http_get(
 
 
 def _panel_get(url: str, *, headers: dict | None = None, timeout: float = 8.0) -> dict:
-    """GET a PasarGuard URL: verified TLS first, then unverified, then via localhost."""
+    """GET a Rebecca URL: verified TLS first, then unverified, then via localhost."""
     res = _http_get(url, headers=headers, timeout=timeout, verify=True)
     res["cert_trusted"] = None
     if url.startswith("https://") and res["status"]:
@@ -816,9 +814,9 @@ def _panel_get(url: str, *, headers: dict | None = None, timeout: float = 8.0) -
 
 
 def _load_mapping_rows(mapping_file: Path) -> list[tuple[str, str]]:
-    """``[(old_path, new_path)]`` from a pg-redirect mapping file (deduped)."""
-    _ensure_pg_redirect_importable()
-    from pg_redirect.mapping import path_only
+    """``[(old_path, new_path)]`` from a r-redirect mapping file (deduped)."""
+    _ensure_r_redirect_importable()
+    from r_redirect.mapping import OldTokens, path_only
 
     data = json.loads(Path(mapping_file).read_text(encoding="utf-8"))
     rows: list[tuple[str, str]] = []
@@ -839,6 +837,11 @@ def _load_mapping_rows(mapping_file: Path) -> list[tuple[str, str]]:
                 continue
             seen.add(op)
             rows.append((op, new))
+    for raw in data.get("old_tokens") or []:
+        tokens = OldTokens(raw)
+        for user_id in raw.get("samples") or []:
+            token = tokens.sample(int(user_id), int(time.time()) + 1)
+            rows.append((f"{tokens.prefix}/{token}", tokens.user_path(token) or ""))
     return rows
 
 
@@ -874,7 +877,7 @@ def run_redirect_selftest(
     budget_sec: float = 150.0,
     request_timeout: float = 8.0,
 ) -> dict:
-    """Request old links on the local redirect port and follow them to PasarGuard.
+    """Request old links on the local redirect port and follow them to Rebecca.
 
     Read-only: issues GET requests only. Never raises.
     """
@@ -981,24 +984,24 @@ def selftest_messages(result: dict, *, source_clients: int | None = None) -> dic
     mapped = int(result.get("mapped") or 0)
     sampled = int(result.get("sampled") or 0)
     ok = int(result.get("panel_ok") or 0)
-    summary["en"].append(f"Old-link self-test: {ok}/{sampled} sampled links reach PasarGuard ({mapped} links mapped).")
-    summary["fa"].append(f"تست خودکار لینک‌های قدیمی: {ok} از {sampled} لینک نمونه سالم به پاسارگارد می‌رسند ({mapped} لینک ثبت شده).")
-    summary["ru"].append(f"Самопроверка: {ok}/{sampled} проверенных старых ссылок доходят до PasarGuard (всего {mapped}).")
+    summary["en"].append(f"Old-link self-test: {ok}/{sampled} sampled links reach Rebecca ({mapped} links mapped).")
+    summary["fa"].append(f"تست خودکار لینک‌های قدیمی: {ok} از {sampled} لینک نمونه سالم به ربکا می‌رسند ({mapped} لینک ثبت شده).")
+    summary["ru"].append(f"Самопроверка: {ok}/{sampled} проверенных старых ссылок доходят до Rebecca (всего {mapped}).")
     fmt = int(result.get("format_rows") or 0)
     if fmt:
         summary["en"].append(f"JSON/Clash old links also mapped: {fmt}.")
         summary["fa"].append(f"لینک‌های JSON/Clash قدیمی هم ثبت شدند: {fmt}.")
         summary["ru"].append(f"Также перенесены JSON/Clash ссылки: {fmt}.")
     if result.get("browser_page"):
-        summary["en"].append("Opening an old link in a browser shows the PasarGuard subscription page with the new link.")
-        summary["fa"].append("باز کردن لینک قدیمی در مرورگر، صفحه‌ی ساب پاسارگارد را با لینک جدید نشان می‌دهد.")
-        summary["ru"].append("Старая ссылка в браузере открывает страницу подписки PasarGuard с новой ссылкой.")
+        summary["en"].append("Opening an old link in a browser shows the Rebecca subscription page with the new link.")
+        summary["fa"].append("باز کردن لینک قدیمی در مرورگر، صفحه‌ی ساب ربکا را با لینک جدید نشان می‌دهد.")
+        summary["ru"].append("Старая ссылка в браузере открывает страницу подписки Rebecca с новой ссылкой.")
 
     if source_clients and mapped < int(source_clients):
         miss = int(source_clients) - mapped
-        warns["en"].append(f"{miss} of {source_clients} 3x-ui clients have no old-link mapping (no subId in 3x-ui).")
-        warns["fa"].append(f"{miss} از {source_clients} کلاینت 3x-ui لینک قدیمی ثبت‌شده ندارند (subId در 3x-ui نداشتند).")
-        warns["ru"].append(f"У {miss} из {source_clients} клиентов 3x-ui нет старой ссылки (нет subId).")
+        warns["en"].append(f"{miss} of {source_clients} users had no subscription link in the old panel.")
+        warns["fa"].append(f"{miss} از {source_clients} کاربر در پنل قبلی لینک اشتراک نداشتند.")
+        warns["ru"].append(f"У {miss} из {source_clients} пользователей не было ссылки подписки в старой панели.")
     failures = result.get("failures") or []
     if failures:
         detail = "; ".join(list(dict.fromkeys(str(f.get("reason")) for f in failures))[:3])
@@ -1006,24 +1009,24 @@ def selftest_messages(result: dict, *, source_clients: int | None = None) -> dic
         warns["fa"].append(f"تست خودکار: {len(failures)} لینک نمونه کار نکرد — {detail}")
         warns["ru"].append(f"Самопроверка: {len(failures)} ссылок не работают — {detail}")
     if result.get("panel_cert_trusted") is False:
-        warns["en"].append("PasarGuard HTTPS certificate is not trusted (self-signed or wrong domain) — many clients will refuse the redirected link.")
-        warns["fa"].append("گواهی HTTPS پاسارگارد معتبر نیست (self-signed یا دامنه‌ی اشتباه) — بسیاری از کلاینت‌ها لینک ریدایرکت‌شده را رد می‌کنند.")
-        warns["ru"].append("HTTPS-сертификат PasarGuard не доверенный — многие клиенты отклонят перенаправленную ссылку.")
+        warns["en"].append("Rebecca HTTPS certificate is not trusted (self-signed or wrong domain) — many clients will refuse the redirected link.")
+        warns["fa"].append("گواهی HTTPS ربکا معتبر نیست (self-signed یا دامنه‌ی اشتباه) — بسیاری از کلاینت‌ها لینک ریدایرکت‌شده را رد می‌کنند.")
+        warns["ru"].append("HTTPS-сертификат Rebecca не доверенный — многие клиенты отклонят перенаправленную ссылку.")
     return {"summary": summary, "warnings": warns}
 
 
 # ---------------------------------------------------------------------------
-# Backup / restore of pg-redirect (old subscription links survive a restore).
+# Backup / restore of r-redirect (old subscription links survive a restore).
 # ---------------------------------------------------------------------------
 
-BACKUP_DIR_NAME = "pg-redirect"
+BACKUP_DIR_NAME = "r-redirect"
 _BACKUP_FILES = ("config.json", "mapping.json")
 
 
-def collect_pg_redirect_for_backup(staging: Path, *, config_dir: str | Path = CONFIG_DIR) -> list[str]:
-    """Copy live pg-redirect config + mapping into ``staging/pg-redirect/``.
+def collect_r_redirect_for_backup(staging: Path, *, config_dir: str | Path = CONFIG_DIR) -> list[str]:
+    """Copy live r-redirect config + mapping into ``staging/r-redirect/``.
 
-    Returns the copied file names (empty when pg-redirect is not installed).
+    Returns the copied file names (empty when r-redirect is not installed).
     """
     src = Path(config_dir)
     if not all((src / name).is_file() for name in _BACKUP_FILES):
@@ -1037,18 +1040,16 @@ def collect_pg_redirect_for_backup(staging: Path, *, config_dir: str | Path = CO
     return copied
 
 
-def find_pg_redirect_in_backup(root: Path) -> Path | None:
-    """Locate the ``pg-redirect`` folder (with both files) inside an extracted backup."""
+def find_r_redirect_in_backup(root: Path) -> Path | None:
+    """Locate the ``r-redirect`` folder (with both files) inside an extracted backup."""
     root = Path(root)
     def _ok(cand: Path) -> bool:
         return cand.is_dir() and all((cand / n).is_file() for n in _BACKUP_FILES)
 
-    direct = root / BACKUP_DIR_NAME
-    if _ok(direct):
-        return direct
-    for cand in root.rglob(BACKUP_DIR_NAME):
-        if _ok(cand):
-            return cand
+    for name in (BACKUP_DIR_NAME, "pg-redirect"):  # the name in older backups
+        for cand in (root / name, *root.rglob(name)):
+            if _ok(cand):
+                return cand
     return None
 
 
@@ -1064,7 +1065,7 @@ def _ports_from_config(cfg: dict) -> list[int]:
     return ports
 
 
-def _live_pg_redirect_ports(config_dir: str | Path = CONFIG_DIR) -> list[int]:
+def _live_r_redirect_ports(config_dir: str | Path = CONFIG_DIR) -> list[int]:
     try:
         cfg = json.loads((Path(config_dir) / "config.json").read_text(encoding="utf-8"))
         return _ports_from_config(cfg) if isinstance(cfg, dict) else []
@@ -1109,11 +1110,11 @@ def _port_busy_local(port: int) -> bool:
 
 
 async def _foreign_port_holders(migrator, ports: list[int]) -> dict[int, str]:
-    """Ports held by something other than pg-redirect → short description."""
+    """Ports held by something other than r-redirect → short description."""
     ours: set[int] = set()
-    if await pg_redirect_is_active(migrator):
-        # Ports the running pg-redirect already listens on: reinstall only restarts it.
-        ours = set(_live_pg_redirect_ports())
+    if await r_redirect_is_active(migrator):
+        # Ports the running r-redirect already listens on: reinstall only restarts it.
+        ours = set(_live_r_redirect_ports())
     busy: dict[int, str] = {}
     for port in ports:
         if int(port) in ours or not _port_busy_local(int(port)):
@@ -1133,33 +1134,17 @@ def _restore_msgs(level: str, en: str, fa: str, ru: str) -> dict:
     return {"level": level, "en": en, "fa": fa, "ru": ru}
 
 
-_NAMES_SCRIPT = """
-import asyncio, json, os, sys
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-async def main():
-    engine = create_async_engine(os.environ["SQLALCHEMY_DATABASE_URL"])
-    async with engine.connect() as conn:
-        rows = await conn.execute(text("SELECT id, username FROM users WHERE id IN (%s)"))
-        print("NAMES " + json.dumps({str(i): n for i, n in rows}))
-    await engine.dispose()
-asyncio.run(main())
-"""
+def _names_in_panel(ids: list[int]) -> dict[str, str]:
+    """User id → name in the panel's database."""
+    from app.services import rebecca_ops
 
-
-async def _names_in_panel(migrator, ids: list[int]) -> dict[str, str]:
-    """User id → name, asked inside the running panel container (every database engine)."""
-    from app.services.pasarguard_ops import compose_file_prefix, panel_compose_service
-
-    ok, output = await migrator._run_cmd(
-        ["docker", "compose", *compose_file_prefix(), "exec", "-T", "-w", "/code", panel_compose_service(),
-         "python", "-c", _NAMES_SCRIPT % ",".join(map(str, ids))],
-        cwd=str(PASARGUARD_ENV.parent), timeout=120,
-    )
-    line = next((x for x in (output or "").splitlines() if x.startswith("NAMES ")), "")
-    if not ok or not line:
-        raise RuntimeError(f"the users could not be read: {(output or '')[-200:]}")
-    return json.loads(line[6:])
+    conn = rebecca_ops.connect(rebecca_ops.database())
+    try:
+        cur = conn.cursor()
+        cur.execute(f"SELECT id, username FROM users WHERE id IN ({','.join(map(str, ids))})")
+        return {str(i): name for i, name in cur.fetchall()}
+    finally:
+        conn.close()
 
 
 async def retire_links_of_other_users(migrator, config_dir: str | Path = "") -> dict:
@@ -1181,12 +1166,12 @@ async def retire_links_of_other_users(migrator, config_dir: str | Path = "") -> 
     if not known:
         return out
     sample = dict(list(known.items())[:500])
-    now = await _names_in_panel(migrator, list(sample))
+    now = await asyncio.to_thread(_names_in_panel, list(sample))
     wrong = [n for i, n in sample.items() if str(i) in now and now[str(i)] != n]
     if len(wrong) * 2 < len(sample):  # a few users may have been renamed
         return out
     ok, output = await migrator._run_cmd(["systemctl", "disable", "--now", SERVICE_NAME], timeout=60)
-    migrator.job.log(f"pg-redirect stopped, its links belong to other users ({len(wrong)} of {len(sample)}): {ok} {output[-120:]}")
+    migrator.job.log(f"r-redirect stopped, its links belong to other users ({len(wrong)} of {len(sample)}): {ok} {output[-120:]}")
     # Out of the way, or the next backup would carry these links along and switch them on again.
     aside = mapping.parent.with_name(f"{mapping.parent.name}.unused-{int(time.time())}")
     mapping.parent.rename(aside)
@@ -1239,14 +1224,14 @@ def _expired_names(cfg: dict) -> list[str]:
     return sorted(names)
 
 
-async def restore_pg_redirect_from_backup(
+async def restore_r_redirect_from_backup(
     migrator,
     root: Path,
     work_dir: Path,
     *,
     run_selftest: bool = True,
 ) -> dict:
-    """Reinstall + enable pg-redirect from a backup, fully automatic. Never raises.
+    """Reinstall + enable r-redirect from a backup, fully automatic. Never raises.
 
     Safety: never stops other services or kills processes on a busy port —
     if a listen port is held by something else, the step is skipped with a
@@ -1254,21 +1239,21 @@ async def restore_pg_redirect_from_backup(
     """
     out: dict = {"present": False, "installed": False, "messages": []}
     try:
-        src = find_pg_redirect_in_backup(Path(root))
+        src = find_r_redirect_in_backup(Path(root))
         if not src:
             return out
         out["present"] = True
-        migrator.job.log("Backup contains pg-redirect (old subscription links) — restoring it automatically…")
+        migrator.job.log("Backup contains r-redirect (old subscription links) — restoring it automatically…")
 
         cfg = json.loads((src / "config.json").read_text(encoding="utf-8"))
         if not isinstance(cfg, dict):
-            raise ValueError("pg-redirect config.json is not an object")
+            raise ValueError("r-redirect config.json is not an object")
         ports = _ports_from_config(cfg)
         if not ports:
-            raise ValueError("pg-redirect config.json has no valid port")
+            raise ValueError("r-redirect config.json has no valid port")
         out["port"] = ports[0]
 
-        work = Path(work_dir) / "pg-redirect-restore"
+        work = Path(work_dir) / "r-redirect-restore"
         work.mkdir(parents=True, exist_ok=True)
         mapping = work / "mapping.json"
         shutil.copy2(src / "mapping.json", mapping)
@@ -1278,7 +1263,7 @@ async def restore_pg_redirect_from_backup(
         ports = [p for p in ports if p not in busy]
         if busy:
             detail = "; ".join(f":{p} → {line}" for p, line in busy.items())
-            migrator.job.log(f"pg-redirect: port busy: {detail}")
+            migrator.job.log(f"r-redirect: port busy: {detail}")
             out["error"] = f"port busy: {detail}"
             out["messages"].append(_restore_msgs(
                 "warn",
@@ -1291,7 +1276,7 @@ async def restore_pg_redirect_from_backup(
             out["port"] = ports[0]
 
         cfg = {**cfg, **_base_of_this_server(cfg)}
-        ok, err = await install_pg_redirect(
+        ok, err = await install_r_redirect(
             migrator,
             mapping,
             listen_port=ports[0],
@@ -1305,18 +1290,18 @@ async def restore_pg_redirect_from_backup(
             out["error"] = err
             out["messages"].append(_restore_msgs(
                 "warn",
-                f"Old subscription links were NOT restored: pg-redirect failed to start ({(err or '')[-200:]}). Panel data was restored normally.",
-                f"لینک‌های اشتراک قدیمی بازگردانی نشدند: سرویس pg-redirect اجرا نشد ({(err or '')[-200:]}). اطلاعات پنل به‌طور عادی ریستور شد.",
-                f"Старые ссылки НЕ восстановлены: pg-redirect не запустился ({(err or '')[-200:]}). Данные панели восстановлены.",
+                f"Old subscription links were NOT restored: r-redirect failed to start ({(err or '')[-200:]}). Panel data was restored normally.",
+                f"لینک‌های اشتراک قدیمی بازگردانی نشدند: سرویس r-redirect اجرا نشد ({(err or '')[-200:]}). اطلاعات پنل به‌طور عادی ریستور شد.",
+                f"Старые ссылки НЕ восстановлены: r-redirect не запустился ({(err or '')[-200:]}). Данные панели восстановлены.",
             ))
             return out
 
         p = ports[0]
         out["messages"].append(_restore_msgs(
             "ok",
-            f"Old subscription links restored automatically (pg-redirect active on port {p}, starts on boot).",
-            f"لینک‌های اشتراک قدیمی خودکار بازگردانی شدند (pg-redirect روی پورت {p} فعال است و بعد از ریبوت هم خودش بالا می‌آید).",
-            f"Старые ссылки подписки восстановлены автоматически (pg-redirect активен на порту {p}, запускается при загрузке).",
+            f"Old subscription links restored automatically (r-redirect active on port {p}, starts on boot).",
+            f"لینک‌های اشتراک قدیمی خودکار بازگردانی شدند (r-redirect روی پورت {p} فعال است و بعد از ریبوت هم خودش بالا می‌آید).",
+            f"Старые ссылки подписки восстановлены автоматически (r-redirect активен на порту {p}, запускается при загрузке).",
         ))
         out["messages"].append(_restore_msgs(
             "info",
@@ -1337,8 +1322,6 @@ async def restore_pg_redirect_from_backup(
             ))
 
         if run_selftest:
-            import asyncio
-
             main = next(x for x in listeners_of(cfg) if x["port"] == p)
             ssl_on = bool(main["certs"])
             res = await asyncio.to_thread(
@@ -1358,10 +1341,10 @@ async def restore_pg_redirect_from_backup(
                         (bucket.get("ru") or [en])[i] if i < len(bucket.get("ru") or []) else en,
                     ))
         for m in out["messages"]:
-            migrator.job.log(f"[pg-redirect restore] {m['en']}")
+            migrator.job.log(f"[r-redirect restore] {m['en']}")
     except Exception as e:  # noqa: BLE001 - never break a finished restore
         out["error"] = str(e)
-        migrator.job.log(f"pg-redirect restore skipped: {e}")
+        migrator.job.log(f"r-redirect restore skipped: {e}")
         if out.get("present"):
             out["messages"].append(_restore_msgs(
                 "warn",

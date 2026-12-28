@@ -29,7 +29,7 @@ from app.services.backup_settings import (
     update_settings,
 )
 
-log = logging.getLogger("pgclockmg.backup_telegram")
+log = logging.getLogger("rclockmg.backup_telegram")
 
 TELEGRAM_CAPTION_MAX = 1024
 TELEGRAM_TEXT_MAX = 4000
@@ -507,7 +507,7 @@ def _outgoing_file(path: Path, tg: dict):
         return
     from app.services.backup_crypt import encrypt_copy
 
-    work = Path(tempfile.mkdtemp(prefix="pg-send-", dir=str(WORK_DIR)))
+    work = Path(tempfile.mkdtemp(prefix="r-send-", dir=str(WORK_DIR)))
     try:
         yield encrypt_copy(path, password, work / path.name)
     finally:

@@ -1,6 +1,6 @@
-"""Marzneshin → PasarGuard.
+"""Marzneshin → Rebecca.
 
-Every credential is derived from the user's key, services become groups, and the xray
+Every credential is derived from the user's key, services stay services, and the xray
 config comes from xray_config.json. Without that file the inbounds are rebuilt from
 what the panel stored about them (REALITY then gets a new key pair).
 """
@@ -13,13 +13,13 @@ from urllib.parse import urlsplit
 
 import xxhash
 
-from app.services.panel_import.landing import PROTOCOLS, VISION, Landing, _int, as_json, sql_time
+from app.services.panel_import.landing import PROTOCOLS, VISION, Landing, _int, as_json
 from app.services.panel_import.source_db import SourceDb
 
 NAME = "marzneshin"
 SUFFIXES = {
-    "sing-box": "sing_box", "clash-meta": "clash_meta", "clash": "clash", "xray": "xray",
-    "links": "links", "base64-links": "links_base64", "v2ray": "links_base64",
+    "sing-box": "sing-box", "clash-meta": "clash-meta", "clash": "clash", "xray": "v2ray-json",
+    "links": "v2ray", "base64-links": "v2ray", "v2ray": "v2ray",
     "info": "info", "usage": "usage",
 }
 
@@ -155,9 +155,14 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
         s["id"]: out.group(s.get("name") or f"service-{s['id']}", service_tags.get(s["id"], ()))
         for s in src.rows("services", "id")
     }
+    allowed: dict[int, list[int]] = {}
+    for r in src.rows("admins_services"):
+        if r["service_id"] in group_of:
+            allowed.setdefault(r["admin_id"], []).append(group_of[r["service_id"]])
     admin_of = {
         a["id"]: out.admin(
-            a["username"], a["hashed_password"], owner=bool(a.get("is_sudo")),
+            a["username"], a["hashed_password"], role="full_access" if a.get("is_sudo") else "standard",
+            services=None if a.get("all_services_access") or "all_services_access" not in a else allowed.get(a["id"], ()),
             status="active" if a.get("enabled", 1) else "disabled",
         )
         for a in sorted(src.rows("admins"), key=lambda a: (not a.get("is_sudo"), a["id"]))
@@ -184,18 +189,16 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
         status = "disabled" if not u.get("enabled", 1) else "on_hold" if waiting else "active"
         out.user(
             u["username"], member.get(u["id"], []), uid=uid, trojan=password, ss_password=password,
-            flow=VISION if vision else "", status=status, used=u.get("used_traffic"),
+            status=status, used=u.get("used_traffic"),
             limit=u.get("data_limit"), reset=_enum(u.get("data_limit_reset_strategy")),
             expire=None if strategy == "never" or waiting else u.get("expire_date"),
             hold_seconds=u.get("usage_duration"), lifetime=u.get("lifetime_used_traffic"),
             last_reset=u.get("traffic_reset_at"),
-            on_hold_timeout=sql_time(u.get("activation_deadline")) if status == "on_hold" else None,
-            admin_id=admin_of.get(u.get("admin_id")), created_at=u.get("created_at"), note=u.get("note"),
-            online_at=sql_time(u.get("online_at")), sub_revoked_at=sql_time(u.get("sub_revoked_at")),
+            on_hold_timeout=u.get("activation_deadline"),
+            admin_id=admin_of.get(u.get("admin_id")), ip_limit=max(0, _int(u.get("ip_limit"))), created_at=u.get("created_at"), note=u.get("note"),
+            online_at=u.get("online_at"), sub_revoked_at=u.get("sub_revoked_at"),
             old_paths=[f"/sub/{u['username']}/{u['key']}"],
         )
-        if int(u.get("ip_limit") or 0) > 0:
-            out.note("ip_limit_dropped", u["username"])
     return {"users": total, "suffixes": SUFFIXES}
 
 

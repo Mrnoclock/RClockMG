@@ -13,10 +13,10 @@ Object.assign(state, {
 
 const JOB_URLS = {
   migrate: '/api/migrate',
-  restore: '/api/pasarguard/restore',
-  database: '/api/pasarguard/database',
+  restore: '/api/rebecca/restore',
+  database: '/api/rebecca/database',
 };
-const JOB_KEY = 'pgclockmg-job';
+const JOB_KEY = 'rclockmg-job';
 
 /* ---------- start screen ---------- */
 
@@ -29,8 +29,7 @@ function applyHomeI18n() {
     homeRestore: 'home.restore', homeRestoreDesc: 'home.restoreDesc',
     homeDatabase: 'home.database', homeDatabaseDesc: 'home.databaseDesc',
     homeGuide: 'home.guide', homeGuideDesc: 'home.guideDesc',
-    databaseH2: 'database.h2', databaseDesc: 'database.desc', databaseGuiLabel: 'database.gui',
-    databaseGuiHint: 'database.guiHint', databaseNote: 'database.note',
+    databaseH2: 'database.h2', databaseDesc: 'database.desc', databaseNote: 'database.note',
     btnDatabaseBack: 'restore.back', btnDatabaseStart: 'database.start',
     btnStep4Manual: 'smart.manual', btnErrorHome: 'job.home', btnRestoreDoneHome: 'job.home', btnSuccessHome: 'job.home',
   };
@@ -219,7 +218,7 @@ async function openSmart() {
   if (!smart) return showPhase('welcome');
   const analysis = smart.analysis || {};
   const panelId = smart.live?.id || analysis.panel_hint;
-  if (panelId === 'pasarguard') {
+  if (panelId === 'rebecca') {
     showPhase('restore');
     try {
       await openRestoreBackup(smart.uploadId, smart.filename);
@@ -275,9 +274,9 @@ async function renderDatabasePhase() {
   state.dbSwitchTarget = null;
   renderDatabaseChoices();
   try {
-    state.dbSwitch = await fetchJson('/api/pasarguard/database');
+    state.dbSwitch = await fetchJson('/api/rebecca/database');
   } catch (e) {
-    state.dbSwitch = { available: false, reason: 'compose', detail: e.message, targets: [] };
+    state.dbSwitch = { available: false, reason: 'database', detail: e.message, targets: [] };
   }
   renderDatabaseChoices();
 }
@@ -293,7 +292,6 @@ function renderDatabaseChoices() {
   grid.innerHTML = (info?.targets || []).map((db) => `
     <button type="button" class="db-card${db === state.dbSwitchTarget ? ' selected' : ''}" data-db="${db}" aria-pressed="${db === state.dbSwitchTarget}">
       <strong dir="ltr">${dbLabel(db)}</strong>
-      ${db === 'timescaledb' ? `<span class="db-badge">${escapeHtml(t('dbRecommended'))}</span>` : ''}
     </button>`).join('');
   grid.querySelectorAll('[data-db]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -304,7 +302,6 @@ function renderDatabaseChoices() {
   const blocked = !!info && !info.available;
   block.classList.toggle('hidden', !blocked);
   block.textContent = blocked ? `${t(`database.blocked.${info.reason}`)}${info.detail ? ` (${info.detail})` : ''}` : '';
-  document.getElementById('databaseOptions').classList.toggle('hidden', blocked || !info || state.dbSwitchTarget === 'sqlite');
   document.getElementById('databaseNote').classList.toggle('hidden', blocked);
   document.getElementById('btnDatabaseStart').disabled = blocked || !state.dbSwitchTarget;
 }
@@ -320,9 +317,7 @@ async function startDatabaseSwitch() {
   if (!ok) return;
   showJobRunning('database');
   try {
-    const data = await postJson('/api/pasarguard/database', {
-      target_db: target, confirmed: true, admin_gui: document.getElementById('chkDatabaseGui').checked,
-    });
+    const data = await postJson('/api/rebecca/database', { target_db: target, confirmed: true });
     watchRestoreJob('database', data.job_id);
   } catch (e) {
     showRestoreError({ fa: e.message, en: e.message, ru: e.message, detail: e.message });
@@ -388,18 +383,18 @@ function watchMigration(id) {
 
 /** What the server says it is doing, in the words of the page. The log has the details. */
 const JOB_STAGES = [
-  ['retry', /retrying/i],
+  ['retry', /trying again/i],
   ['safety', /safety backup|backing up/i],
   ['keepLinks', /links/i],
-  ['download', /pulling|downloading|recreating timescale/i],
-  ['schema', /schema|alembic|revision/i],
-  ['convert', /convert|phase \d|cross-db/i],
+  ['download', /installing/i],
+  ['schema', /schema|installed version/i],
+  ['convert', /convert/i],
   ['restore', /restoring|replacing|copying|importing|writing the new|refreshing/i],
   ['read', /extract|reading|locating|looking for|detected|checking|collecting/i],
   ['stop', /stopping/i],
-  ['settings', /merging|\.env|finaliz|certificate/i],
+  ['settings', /settings|certificate/i],
   ['prepare', /preparing|waiting for|starting .*migration/i],
-  ['start', /starting pasarguard|starting the panel|switching|verifying|health/i],
+  ['start', /starting rebecca|starting the panel|switching|verifying|health/i],
 ];
 
 function jobStage(message) {
@@ -513,12 +508,6 @@ async function leaveMigration() {
   if (state.job && !(await confirmLeaveJob())) return;
   stopWatchingJob();
   showPhase('welcome');
-}
-
-/** Certificates that were not on this server; the panel runs, these inbounds need the real files. */
-function certificateNotes(result) {
-  return (result?.core_certs?.placeholder || []).map((c) => `<p class="warn-line">${statusIcon('warn')}<span>${escapeHtml(
-    fmtMsg(t('job.certMissing'), { inbound: c.inbound || '?', path: c.path }))}</span></p>`);
 }
 
 /** After a failure: say whether the panel is back as it was. */

@@ -3,10 +3,10 @@ uvicorn[standard]>=0.32.0
 python-multipart>=0.0.12
 aiofiles>=24.1.0
 pydantic>=2.9.0
-pymysql>=1.1.0
+# [rsa]: the login method of MySQL 8
+pymysql[rsa]>=1.1.0
 pyyaml>=6.0
 xxhash>=3.4
-psycopg2-binary>=2.9.9
 httpx[socks]>=0.27.0
 # AES zip for backups that leave the server (opens in 7-Zip and WinRAR too)
 pyzipper>=0.3.6

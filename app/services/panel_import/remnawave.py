@@ -1,4 +1,4 @@
-"""Remnawave → PasarGuard (PostgreSQL). Config profiles become cores, squads groups."""
+"""Remnawave → Rebecca (PostgreSQL). The first config profile is the panel's own, others go to nodes; squads become services."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from app.services.panel_import.source_db import SourceDb
 
 NAME = "remnawave"
 SUFFIXES = {
-    "json": "xray", "xray-json": "xray", "v2ray-json": "xray", "singbox": "sing_box", "sing-box": "sing_box",
-    "clash": "clash", "mihomo": "clash_meta", "stash": "clash_meta", "info": "info",
+    "json": "v2ray-json", "xray-json": "v2ray-json", "v2ray-json": "v2ray-json", "singbox": "sing-box", "sing-box": "sing-box",
+    "clash": "clash", "mihomo": "clash-meta", "stash": "clash-meta", "info": "info",
 }
 RESETS = {"DAY": "day", "WEEK": "week", "MONTH": "month", "MONTH_ROLLING": "month"}
-NEVER_YEAR = 2099  # the panel has no "unlimited", operators pick this year
+NEVER_YEAR = 2098  # the panel has no "unlimited", operators pick 2099, which begins in 2098 in UTC
 
 
 def matches(src: SourceDb) -> bool:
@@ -101,14 +101,14 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
         status = str(u["status"]).split(".")[-1].lower()
         out.user(
             u["username"], [g for i in ids for g in member.get(i, [])], uid=u["vless_uuid"],
-            trojan=u["trojan_password"], ss_password=u["ss_password"], hysteria=u["vless_uuid"], flow=VISION if flows else "",
+            trojan=u["trojan_password"], ss_password=u["ss_password"], hysteria=u["vless_uuid"],
             status=status if status in ("active", "disabled", "limited", "expired") else "active",
             used=usage.get("used_traffic_bytes"), limit=u.get("traffic_limit_bytes"),
             reset=RESETS.get(str(u.get("traffic_limit_strategy")).split(".")[-1], "no_reset"),
-            expire=None if getattr(far, "year", 0) >= NEVER_YEAR else far,
+            expire=None if int((sql_time(far) or "0")[:4]) >= NEVER_YEAR else far,
             lifetime=usage.get("lifetime_used_traffic_bytes"), last_reset=u.get("last_traffic_reset_at"), note=u.get("description"),
             hwid_limit=u.get("hwid_device_limit"), created_at=u.get("created_at"),
-            online_at=sql_time(usage.get("online_at")), sub_revoked_at=sql_time(u.get("sub_revoked_at")),
+            online_at=usage.get("online_at"), sub_revoked_at=u.get("sub_revoked_at"),
             old_paths=[f"/{folder}/{u['short_uuid']}".replace("//", "/") for folder in folders],
         )
         if str(u.get("traffic_limit_strategy")).endswith("MONTH_ROLLING"):

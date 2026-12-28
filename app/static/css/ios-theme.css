@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PGClockMG × PGClockBot — Unified iOS Liquid Glass Design System
+   RClockMG × RClockBot — Unified iOS Liquid Glass Design System
    Applies consistently to both Wizard (index.html) and Backup (backup.html).
    Supports Dark (default) and Light themes, RTL (fa) and LTR (en, ru).
    ========================================================================== */
@@ -33,7 +33,7 @@
   --border-soft: rgba(255, 255, 255, 0.085);
   --border-hover: rgba(255, 255, 255, 0.18);
 
-  /* Brand (PGClockBot Signature Orange) */
+  /* Brand (RClockBot Signature Orange) */
   --brand: #f97316;
   --brand-fg: #fb923c;
   --brand-soft: rgba(249, 115, 22, 0.14);
@@ -899,7 +899,7 @@ html[dir="ltr"] .choice-chevron {
   transform: rotate(180deg);
 }
 
-/* Rounded-Square Non-Interactive Icon Tiles (PGClockBot Rule) */
+/* Rounded-Square Non-Interactive Icon Tiles (RClockBot Rule) */
 .choice-icon {
   width: 44px;
   height: 44px;
@@ -967,7 +967,7 @@ html[dir="ltr"] .choice-chevron {
 }
 
 /* ==========================================================================
-   PGClockBot Pill Buttons
+   RClockBot Pill Buttons
    ========================================================================== */
 
 .btn {
@@ -1009,7 +1009,7 @@ html[dir="ltr"] .choice-chevron {
   font-size: 0.92rem;
 }
 
-/* Primary: PGClockBot translucent brand tint + 1.5px vivid brand border */
+/* Primary: RClockBot translucent brand tint + 1.5px vivid brand border */
 .btn-primary,
 .btn-panel-enter,
 a.btn-panel-enter,
@@ -1410,7 +1410,7 @@ html[dir="rtl"] .ios-toggle input:checked ~ .ios-toggle-track .ios-toggle-thumb 
 }
 
 .specs-item .specs-label,
-#pgInstalledCard .specs-label,
+#rInstalledCard .specs-label,
 .summary-label,
 .check-detail {
   color: var(--muted);
@@ -1478,7 +1478,7 @@ html[dir="rtl"] .ios-toggle input:checked ~ .ios-toggle-track .ios-toggle-thumb 
 }
 
 /* ==========================================================================
-   Calm PGClockBot Footer Capsule
+   Calm RClockBot Footer Capsule
    ========================================================================== */
 
 .footer {
@@ -1895,7 +1895,7 @@ html[dir="ltr"] .backup-settings-card.is-open .backup-settings-chevron {
     flex: 1 1 auto;
   }
 
-  /* Leave room for the full "PGClockMG Backup" title next to three controls */
+  /* Leave room for the full "RClockMG Backup" title next to three controls */
   .backup-app .header-brand { gap: 8px; }
   .backup-app .header h1 { font-size: 0.86rem; }
   .backup-app .header-meta { gap: 5px; }
@@ -1953,7 +1953,7 @@ html[dir="ltr"] .backup-settings-card.is-open .backup-settings-chevron {
 
 .info-box > p:not(.desc-sm),
 .upload-zone > p:not(.desc-sm),
-.welcome-pg-status,
+.welcome-r-status,
 .warning-card,
 .block-msg {
   font-size: 0.875rem;
@@ -2155,7 +2155,7 @@ textarea.text-input {
 /* Same space above and below the content of a card */
 .welcome-body > :last-child { margin-bottom: 0; }
 .upload-resource-card > .upload-resource-override { padding-bottom: 0; }
-#dashPgActions > :empty { display: none; }
+#dashRActions > :empty { display: none; }
 
 .pwd-field-row { padding: 6px 0; }
 

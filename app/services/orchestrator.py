@@ -5,9 +5,7 @@ import traceback
 from typing import Callable
 
 from app.services.migrators.base import MigrationJob
-from app.services.migrators.marzban import MarzbanMigrator
 from app.services.migrators.panel_import import PanelImportMigrator
-from app.services.migrators.pasarguard_db import PasarguardDbMigrator
 
 from app.services.panel_import import IMPORTERS
 from app.services.panel_job_lock import (
@@ -20,7 +18,7 @@ from app.services.panel_job_lock import (
 from app.services.safe_run import run_with_rollback
 
 
-def _cleanup_job_workdirs(panel: str, job_id: str) -> None:
+def _cleanup_job_workdirs(job_id: str) -> None:
     """Remove source copies (DB + .env) left under BACKUP_DIR after a successful run.
 
     Best-effort and conservative: only scratch dirs named after this job.
@@ -31,26 +29,8 @@ def _cleanup_job_workdirs(panel: str, job_id: str) -> None:
 
     if not job_id or "/" in job_id or ".." in job_id:
         return
-    targets = []
-    if panel == "marzban":
-        targets = [BACKUP_DIR / f"marzban-{job_id}", BACKUP_DIR / f"marzban-pg-ready-{job_id}.sqlite3"]
-    elif panel in IMPORTERS:
-        targets = [BACKUP_DIR / f"import-{job_id}"]
-    for path in targets:
-        try:
-            if path.is_dir():
-                shutil.rmtree(path, ignore_errors=True)
-            elif path.is_file():
-                path.unlink(missing_ok=True)
-        except OSError:
-            pass
+    shutil.rmtree(BACKUP_DIR / f"import-{job_id}", ignore_errors=True)
 
-
-MIGRATORS = {
-    "marzban": MarzbanMigrator,
-    **{panel: PanelImportMigrator for panel in IMPORTERS},
-    "pasarguard": PasarguardDbMigrator,
-}
 
 _active_jobs: dict[str, MigrationJob] = {}
 _job_tasks: set[asyncio.Task] = set()
@@ -82,14 +62,8 @@ MigrationAlreadyRunning = PanelJobAlreadyRunning
 
 async def start_migration(params: dict, on_log: Callable | None = None) -> MigrationJob:
     panel = str(params.get("source_panel") or "")
-    migrator_cls = MIGRATORS.get(panel)
-    if not migrator_cls:
+    if panel not in IMPORTERS:
         raise ValueError(f"Unsupported panel: {panel}")
-
-    # Marzban / 3x-ui / Hiddify: soft-skip broken user rows by default.
-    # Change-DB (pasarguard): keep critical tables hard-complete like restore convert.
-    if "skip_bad_user_rows" not in params:
-        params["skip_bad_user_rows"] = panel != "pasarguard"
 
     ensure_panel_idle()
 
@@ -109,51 +83,28 @@ async def start_migration(params: dict, on_log: Callable | None = None) -> Migra
     async def _run():
         try:
             job.status = "running"
-            migrator_box: list = []
 
-            async def _attempt(stronger: bool) -> dict:
+            async def _attempt(_stronger: bool) -> dict:
                 job.set_progress(1, "Starting migration...")
-                run_params = {**params, "stronger_heal": True, "skip_bad_user_rows": True} if stronger else dict(params)
-                if run_params.get("skip_bad_user_rows", True):
-                    job.log("Policy: skip broken user rows and continue (report at end)")
-                migrator = migrator_cls(job, run_params)
-                migrator_box[:] = [migrator]
-                return dict(await migrator.run(run_params) or {})
+                run_params = dict(params)
+                return await PanelImportMigrator(job, run_params).run(run_params)
 
             result = await run_with_rollback(
                 job, kind="migrate", attempt=_attempt,
                 allow_without_rollback=bool(params.get("allow_without_rollback")),
             )
-            migrator = migrator_box[0]
-            warn = getattr(job, "panel_boot_warning", None) or (
-                (migrator.params or {}).get("_panel_boot_warning")
-                if getattr(migrator, "params", None)
-                else None
-            )
-            if isinstance(warn, dict):
-                result["panel_boot_warning"] = warn
-                result["panel_healthy"] = False
-                job.log(
-                    "Migration data finished with panel boot warning: "
-                    f"{warn.get('kind') or 'panel_config'}"
-                )
-            elif "panel_healthy" not in result:
-                result["panel_healthy"] = True
+            result["panel_healthy"] = True
             job.result = result
             job.status = "success"
             job.set_progress(100, "Migration completed successfully!")
             try:
-                await asyncio.to_thread(_cleanup_job_workdirs, panel, job.job_id)
+                await asyncio.to_thread(_cleanup_job_workdirs, job.job_id)
             except Exception:
                 pass
         except Exception as e:
-            from app.services.pg_restore import explain_restore_error
+            from app.services.panel_restore import explain_restore_error
 
-            explain = explain_restore_error(
-                e,
-                params.get("source_db"),
-                params.get("target_db"),
-            )
+            explain = explain_restore_error(e)
             job.status = "error"
             job.message = explain.get("fa") or explain.get("en") or str(e)
             job.log(f"Error: {explain.get('detail') or e}")

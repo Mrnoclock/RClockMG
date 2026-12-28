@@ -1,20 +1,23 @@
 """Read another panel's database, whatever engine it came from.
 
-SQLite files are opened directly. SQL dumps are loaded into a throwaway container of the
-matching engine and read from there, so the importers only ever see rows as dicts.
+SQLite files are opened directly and SQL dumps are read into one (sql_dump.py), so the
+importers only ever see rows as dicts.
 """
 
 from __future__ import annotations
 
+import asyncio
 import gzip
 import json
 import re
 import shutil
 import sqlite3
+import subprocess
 import zlib
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
+from app.services.panel_import import sql_dump
 from app.services.sqlite_files import copy_sqlite
 
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_]+$")
@@ -23,10 +26,9 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9_]+$")
 class SourceDb:
     """Read-only access to one source database."""
 
-    def __init__(self, conn: Any, tables: dict[str, set[str]], quote: str = '"', container: str = ""):
-        self._conn, self.tables, self._quote, self.container = conn, tables, quote, container
-        self.staging: tuple[str, dict] | None = None
-        self.engine, self.dsn = "sqlite", {}
+    def __init__(self, conn: Any, tables: dict[str, set[str]]):
+        self._conn, self.tables = conn, tables
+        self.engine = "sqlite"
 
     def has(self, *names: str) -> bool:
         return all(n in self.tables for n in names)
@@ -35,10 +37,9 @@ class SourceDb:
         """All rows of a table; an absent table is simply empty."""
         if table not in self.tables or not _SAFE_NAME.match(table):
             return iter(())
-        q = self._quote
-        sql = f"SELECT * FROM {q}{table}{q}"
+        sql = f'SELECT * FROM "{table}"'
         if order and order in self.tables[table]:
-            sql += f" ORDER BY {q}{order}{q}"
+            sql += f' ORDER BY "{order}"'
         cur = self._conn.cursor()
         cur.execute(sql)
         names = [d[0] for d in cur.description]
@@ -46,8 +47,20 @@ class SourceDb:
 
     def count(self, table: str) -> int:
         cur = self._conn.cursor()
-        cur.execute(f"SELECT count(*) FROM {self._quote}{table}{self._quote}")
+        cur.execute(f'SELECT count(*) FROM "{table}"')
         return int(cur.fetchone()[0])
+
+    def hourly(self, table: str, keys: tuple[str, ...], sums: tuple[str, ...]) -> Iterator[tuple]:
+        """A usage table added up per hour (UTC): ``(hour, *keys, *sums)``."""
+        if not self.has(table):
+            return iter(())
+        names = ", ".join(keys)
+        cur = self._conn.cursor()
+        cur.execute(
+            f"SELECT strftime('%Y-%m-%d %H:00:00', created_at) AS hour, {names}, "
+            f"{', '.join(f'SUM({c})' for c in sums)} FROM \"{table}\" GROUP BY hour, {names} HAVING hour IS NOT NULL"
+        )
+        return _batches(cur)
 
     def one(self, table: str) -> dict:
         return next(self.rows(table), {})
@@ -70,27 +83,6 @@ def open_sqlite(path: Path) -> SourceDb:
         for n in names if _SAFE_NAME.match(n)
     }
     return SourceDb(conn, tables)
-
-
-def open_mysql(dsn: dict) -> SourceDb:
-    import pymysql
-
-    conn = pymysql.connect(
-        host=dsn["host"], port=int(dsn["port"]), user=dsn["user"],
-        password=dsn.get("password") or "", database=dsn["database"], charset="utf8mb4",
-    )
-    return SourceDb(conn, _information_schema(conn, "DATABASE()"), quote="`")
-
-
-def open_postgres(dsn: dict) -> SourceDb:
-    import psycopg2
-
-    conn = psycopg2.connect(
-        host=dsn["host"], port=int(dsn["port"]), user=dsn["user"],
-        password=dsn.get("password") or "", dbname=dsn["database"],
-    )
-    conn.set_session(readonly=True, autocommit=True)
-    return SourceDb(conn, _information_schema(conn, "'public'"))
 
 
 class _JsonSource(SourceDb):
@@ -119,18 +111,6 @@ def open_json(path: Path) -> SourceDb | None:
     except (OSError, ValueError):
         return None
     return _JsonSource(data) if isinstance(data, dict) and "hconfigs" in data and "users" in data else None
-
-
-def _information_schema(conn: Any, schema: str) -> dict[str, set[str]]:
-    tables: dict[str, set[str]] = {}
-    with conn.cursor() as cur:
-        cur.execute(
-            "SELECT table_name, column_name FROM information_schema.columns "
-            f"WHERE table_schema = {schema}"
-        )
-        for table, column in cur.fetchall():
-            tables.setdefault(str(table), set()).add(str(column))
-    return tables
 
 
 # ── finding and opening ──────────────────────────────────────────────
@@ -185,9 +165,12 @@ def candidates(root: Path) -> list[Path]:
 
 async def open_source(migrator: Any, path: Path, work: Path) -> SourceDb:
     """Open a database file or dump. Close it with ``close_source``."""
-    path = Path(path)
+    return await asyncio.to_thread(open_file, Path(path), work, migrator.job.log)
+
+
+def open_file(path: Path, work: Path, log: Callable[[str], None] = lambda _m: None) -> SourceDb:
+    local = work / "source.sqlite3"
     if is_sqlite(path):
-        local = work / "source.sqlite3"
         copy_sqlite(path, local)
         return open_sqlite(local)
     if path.suffix.lower() == ".json" and (export := open_json(path)):
@@ -203,86 +186,35 @@ async def open_source(migrator: Any, path: Path, work: Path) -> SourceDb:
         except (EOFError, zlib.error) as exc:
             raise RuntimeError(f"{path.name} is damaged or incomplete: {exc}") from exc
         path = plain
-    if engine == "postgresql":
-        return await _stage_postgres(migrator, path)
-    from app.services.native_migration.sql_staging import import_sql_dump_to_live_db
-
-    dsn = await import_sql_dump_to_live_db(migrator, str(path), engine, _live_admin(migrator, engine))
-    source = open_mysql(dsn)
-    source.engine, source.dsn = engine, dsn
-    source.container = dsn.get("_ephemeral_container") or ""
-    source.staging = None if source.container else (engine, dsn)
+    if _head(path, 5) == "PGDMP":
+        path = _plain_postgres(path, work / "pg_dump.sql")
+    log(f"Reading {path.name} ({path.stat().st_size >> 20} MB)...")
+    try:
+        sql_dump.load(path, local, postgres=engine == "postgresql")
+    except (ValueError, sqlite3.Error) as exc:
+        raise RuntimeError(f"{path.name} is damaged or incomplete: {exc}") from exc
+    source = open_sqlite(local)
+    source.engine = engine
     return source
 
 
-def _live_admin(migrator: Any, engine: str) -> dict:
-    """Login for the installed database server, used when it is the dump's own engine."""
-    from app.services.db_credentials import get_target_connection
-
-    conn = get_target_connection({**(migrator.params or {}), "target_db": engine}) or {}
-    return {**conn, "db_type": engine}
-
-
-async def _stage_postgres(migrator: Any, path: Path) -> SourceDb:
-    import asyncio
-    import uuid
-
-    from app.services.native_migration.sql_staging import _pick_free_host_port, _wait_ephemeral_pg_ready
-
-    name = f"pgmig-src-{uuid.uuid4().hex[:6]}"
-    port = _pick_free_host_port(54330)
-    major = re.search(r"Dumped from database version (\d+)", _head(path))
-    image = f"postgres:{max(17, min(18, int(major.group(1))))}" if major else "postgres:17"
-    run = migrator._run_cmd
-    ok, out = await run([
-        "docker", "run", "-d", "--name", name, "-e", "POSTGRES_PASSWORD=pgmigrator",
-        "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-p", f"127.0.0.1:{port}:5432",
-        "-v", f"{path.parent}:/dump:ro", image,
-    ], timeout=600)
-    if not ok:
-        raise RuntimeError(f"Could not start a temporary PostgreSQL: {out[-300:]}")
-    try:
-        await _wait_ephemeral_pg_ready(name, "pgmigrator")
-        await run(["docker", "exec", name, "createdb", "-U", "postgres", "src"], timeout=60)
-        if _head(path, 5) == "PGDMP":
-            load = ["pg_restore", "-U", "postgres", "--no-owner", "--no-privileges", "-d", "src"]
-        else:
-            # Roles and extensions of the old server do not exist here; data still loads.
-            load = ["psql", "-U", "postgres", "-q", "-d", "src", "-f"]
-        ok, out = await run(["docker", "exec", name, *load, f"/dump/{path.name}"], timeout=3600)
-        dsn = {"host": "127.0.0.1", "port": port, "user": "postgres", "password": "pgmigrator", "database": "src"}
-        source = await asyncio.to_thread(open_postgres, dsn)
-        if not source.tables and not ok:
-            source.close()
-            raise RuntimeError(f"The dump could not be loaded: {out[-400:]}")
-        if not source.tables:  # pg_dumpall / dump with \connect: data went to its own database
-            source.close()
-            source = await asyncio.to_thread(open_postgres, {**dsn, "database": "postgres"})
-        source.container = name
-        source.engine, source.dsn = "postgresql", dsn
-        return source
-    except BaseException:
-        await run(["docker", "rm", "-f", name], timeout=60)
-        raise
-
-
-async def close_source(migrator: Any, source: SourceDb | None) -> None:
-    """Close and remove whatever ``open_source`` created."""
-    if source is None:
-        return
-    source.close()
-    if source.container:
-        await migrator._run_cmd(["docker", "rm", "-f", "-v", source.container], timeout=60)
-    if source.staging:
-        import pymysql
-
-        _engine, dsn = source.staging
-        conn = pymysql.connect(
-            host=dsn["host"], port=int(dsn["port"]), user=dsn["user"], password=dsn.get("password") or "",
+def _plain_postgres(path: Path, target: Path) -> Path:
+    """Only PostgreSQL's own tool reads the compressed form of pg_dump."""
+    if tool := shutil.which("pg_restore"):
+        command = [tool, "--no-owner", "-f", str(target), str(path)]
+    elif shutil.which("docker"):
+        command = ["docker", "run", "--rm", "--network", "none", "-v", f"{path.parent}:/in:ro", "-v", f"{target.parent}:/out",
+                   "--entrypoint", "pg_restore", "postgres:18", "--no-owner", "-f", f"/out/{target.name}", f"/in/{path.name}"]
+    else:
+        raise RuntimeError(
+            f"{path.name} is a compressed pg_dump. Install postgresql-client on this server, or upload a plain .sql dump"
         )
-        try:
-            with conn.cursor() as cur:
-                if _SAFE_NAME.match(dsn["database"]) and dsn["database"].startswith("pgmig_"):
-                    cur.execute(f"DROP DATABASE IF EXISTS `{dsn['database']}`")
-        finally:
-            conn.close()
+    done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=3600)
+    if done.returncode:
+        raise RuntimeError(f"{path.name} could not be read: {done.stderr[-300:]}")
+    return target
+
+
+async def close_source(_migrator: Any, source: SourceDb | None) -> None:
+    if source is not None:
+        source.close()

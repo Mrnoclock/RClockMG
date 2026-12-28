@@ -13,7 +13,7 @@ import time
 
 from app.config import BACKUP_PASSWORD_FILE, BACKUP_SECRET_FILE, BACKUP_SETUP_TOKEN_FILE
 
-COOKIE_NAME = "pgclockmg_backup_session"
+COOKIE_NAME = "rclockmg_backup_session"
 COOKIE_MAX_AGE = 12 * 60 * 60
 MIN_PASSWORD_LEN = 12
 

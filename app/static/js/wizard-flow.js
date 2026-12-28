@@ -1,7 +1,7 @@
 /* Wizard screens around the migration steps: start, install guide, restore */
 
 Object.assign(state, {
-  phase: 'welcome', // welcome | pg | restore | database | migrate
+  phase: 'welcome', // welcome | r | restore | database | migrate
   wizardGoal: null, // install | smart | restore | database | migrate
   panelAccess: null,
   installGuide: null,
@@ -94,13 +94,9 @@ function resolveLoginUrl(access) {
   // Prefer server-built URL (already includes DASHBOARD_PATH from .env)
   const preferred = a.login_url || a.panel_url || a.public_url || a.localhost_url || '';
   if (preferred) return preferred;
-  const host = (state.pgDomain || a.domain || state.pgIp || a.host || a.ip || '').trim();
+  const host = (state.rDomain || a.domain || state.rIp || a.host || a.ip || '').trim();
   const port = a.port || '8000';
-  let dash = (a.dashboard_path || a.panel_dashboard_path || '').trim();
-  if (!dash) {
-    const root = (a.root_path && a.root_path !== '/' ? a.root_path : '') || '';
-    dash = root ? `${root}/dashboard/` : '/dashboard/';
-  }
+  let dash = (a.dashboard_path || '/dashboard/').trim();
   if (!dash.startsWith('/')) dash = `/${dash}`;
   if (!dash.endsWith('/')) dash = `${dash}/`;
   dash = dash.replace(/\/{2,}/g, '/');
@@ -252,7 +248,7 @@ window.bindAppModal = bindAppModal;
 
 const PHASE_PANELS = {
   welcome: 'panel-welcome',
-  pg: 'panel-pg',
+  r: 'panel-r',
   restore: 'panel-restore',
   database: 'panel-database',
 };
@@ -269,7 +265,7 @@ function showPhase(phase) {
     if (id) document.getElementById(id)?.classList.add('active');
   }
   if (phase === 'welcome') refreshHome();
-  if (phase === 'pg') renderPgSetup();
+  if (phase === 'r') renderRSetup();
   if (phase === 'database') renderDatabasePhase();
   if (phase === 'restore') {
     renderLocalBackups();
@@ -286,33 +282,33 @@ async function startWizardGoal(goal) {
   if (goal !== 'smart') state.smart = null;
   await loadSystemCheck();
   await refreshPanelAccess();
-  const installed = !!(state.systemCheck?.pasarguard || state.panelAccess?.installed);
+  const installed = !!(state.systemCheck?.rebecca || state.panelAccess?.installed);
 
   // Install tab = official command guide (never auto-installs)
   if (goal === 'install') {
-    showPhase('pg');
+    showPhase('r');
     return;
   }
 
-  // Restore / migrate require PasarGuard first
+  // Restore / migrate require Rebecca first
   if (!installed) {
-    openNeedPgModal();
+    openNeedRModal();
     return;
   }
-  await continueAfterPgReady();
+  await continueAfterRReady();
 }
 
-/** After PG is confirmed installed, jump to chosen goal. */
-async function continueAfterPgReady() {
-  const installed = !!(state.systemCheck?.pasarguard || state.panelAccess?.installed);
+/** After Rebecca is confirmed installed, jump to chosen goal. */
+async function continueAfterRReady() {
+  const installed = !!(state.systemCheck?.rebecca || state.panelAccess?.installed);
   if (!installed) {
-    openNeedPgModal();
+    openNeedRModal();
     return;
   }
   const goal = state.wizardGoal || 'install';
   if (goal === 'smart') return openSmart();
   if (goal === 'migrate') return startManualMigration();
-  showPhase({ restore: 'restore', database: 'database' }[goal] || 'pg');
+  showPhase({ restore: 'restore', database: 'database' }[goal] || 'r');
 }
 
 /** Leaving the progress screen does not stop the job on the server. */
@@ -322,27 +318,27 @@ async function backFromRestore() {
   showPhase('welcome');
 }
 
-function openNeedPgModal() {
+function openNeedRModal() {
   applyPhaseI18n();
-  document.getElementById('needPgModal')?.classList.remove('hidden');
+  document.getElementById('needRModal')?.classList.remove('hidden');
 }
 
-function closeNeedPgModal() {
-  document.getElementById('needPgModal')?.classList.add('hidden');
+function closeNeedRModal() {
+  document.getElementById('needRModal')?.classList.add('hidden');
 }
 
 function goToInstallGuide() {
-  closeNeedPgModal();
-  showPhase('pg');
+  closeNeedRModal();
+  showPhase('r');
 }
 
-window.openNeedPgModal = openNeedPgModal;
-window.closeNeedPgModal = closeNeedPgModal;
+window.openNeedRModal = openNeedRModal;
+window.closeNeedRModal = closeNeedRModal;
 window.goToInstallGuide = goToInstallGuide;
 
 async function refreshPanelAccess() {
   try {
-    const res = await fetch('/api/pasarguard/status');
+    const res = await fetch('/api/rebecca/status');
     state.panelAccess = await res.json();
   } catch (e) {
     console.error(e);
@@ -392,38 +388,38 @@ function applyPhaseI18n() {
     if (el) el.textContent = t(key);
   };
   applyHomeI18n();
-  updateWelcomePgStatus();
+  updateWelcomeRStatus();
 
-  set('pgH2', 'pg.h2');
-  set('pgDesc', 'pg.desc');
-  set('pgInstalledTitle', 'pg.installedTitle');
-  set('pgInstalledDetail', 'pg.installedDetail');
-  set('btnPgBack', 'pg.back');
-  set('btnPgInstalledBack', 'pg.back');
-  set('btnPgOpenPanel', 'pg.openPanel');
-  set('pgGuideIntro', 'pg.guideIntro');
-  set('pgCmdsTitle', 'pg.cmdsTitle');
-  set('pgCmdsHint', 'pg.cmdsHint');
-  set('pgTutorialTitle', 'pg.tutorialTitle');
-  set('lblOwnerKey', 'pg.ownerKeyLabel');
-  set('pgOwnerKeyHint', 'pg.ownerKeyHint');
-  set('lblSshTunnel', 'pg.sshTunnelLabel');
-  set('pgSshTunnelHint', 'pg.sshTunnelHint');
-  set('pgDocsLink', 'pg.docsLink');
-  set('pgGithubLink', 'pg.githubLink');
-  set('btnPgRecheck', 'pg.recheck');
+  set('rH2', 'r.h2');
+  set('rDesc', 'r.desc');
+  set('rInstalledTitle', 'r.installedTitle');
+  set('rInstalledDetail', 'r.installedDetail');
+  set('btnRBack', 'r.back');
+  set('btnRInstalledBack', 'r.back');
+  set('btnROpenPanel', 'r.openPanel');
+  set('rGuideIntro', 'r.guideIntro');
+  set('rCmdsTitle', 'r.cmdsTitle');
+  set('rCmdsHint', 'r.cmdsHint');
+  set('rTutorialTitle', 'r.tutorialTitle');
+  set('lblOwnerKey', 'r.ownerKeyLabel');
+  set('rOwnerKeyHint', 'r.ownerKeyHint');
+  set('lblSshTunnel', 'r.sshTunnelLabel');
+  set('rSshTunnelHint', 'r.sshTunnelHint');
+  set('rDocsLink', 'r.docsLink');
+  set('rGithubLink', 'r.githubLink');
+  set('btnRRecheck', 'r.recheck');
   set('btnCopyOwnerKey', 'copy');
   set('btnCopySshTunnel', 'copy');
 
-  set('needPgModalTitle', 'needPg.title');
-  set('needPgModalDesc', 'needPg.desc');
-  set('btnNeedPgCancel', 'needPg.cancel');
-  set('btnNeedPgGoInstall', 'needPg.goInstall');
+  set('needRModalTitle', 'needR.title');
+  set('needRModalDesc', 'needR.desc');
+  set('btnNeedRCancel', 'needR.cancel');
+  set('btnNeedRGoInstall', 'needR.goInstall');
 
-  set('installPgMissingTitle', 'step3.pgMissing');
-  set('installPgMissingDesc', 'step3.pgMissingDesc');
+  set('installRMissingTitle', 'step3.rMissing');
+  set('installRMissingDesc', 'step3.rMissingDesc');
   const goInstallBtn = document.getElementById('btnGoInstallTab');
-  if (goInstallBtn) goInstallBtn.textContent = t('needPg.goInstall');
+  if (goInstallBtn) goInstallBtn.textContent = t('needR.goInstall');
 
   renderInstallCmdList();
   renderTutorialSteps();
@@ -474,8 +470,6 @@ function applyPhaseI18n() {
   set('restoreErrorDetailToggle', 'restore.errorDetail');
   set('btnRestoreErrorBack', 'restore.back');
   set('btnRestoreRetry', 'restore.retry');
-  set('btnRestoreRetryHeal', 'restore.retryStrongerHeal');
-  set('restoreRetryHealHint', 'restore.retryStrongerHealHint');
   set('btnRestoreRunningBack', 'restore.hideProgress');
   set('btnStep5Back', 'step5.hideProgress');
   set('btnCopyRestorePath', 'copy');
@@ -493,45 +487,20 @@ function applyPhaseI18n() {
   set('btnUninstallMigrate', 'uninstall.button');
 }
 
-function defaultInstallGuide() {
-  const script = 'https://github.com/PasarGuard/scripts/raw/main/pasarguard.sh';
-  const mk = (db) => (
-    db === 'sqlite'
-      ? `curl -fsSL ${script} -o /tmp/pg.sh \\\n  && sudo bash /tmp/pg.sh install`
-      : `curl -fsSL ${script} -o /tmp/pg.sh \\\n  && sudo bash /tmp/pg.sh install --database ${db}`
-  );
-  return {
-    docs_url: 'https://docs.pasarguard.org/en/panel/installation/',
-    github_url: 'https://github.com/PasarGuard/panel',
-    owner_temp_key_cmd: 'pasarguard cli generate-temp-key',
-    ssh_tunnel_cmd: 'ssh -L 8000:localhost:8000 user@serverip',
-    commands: {
-      timescaledb: { label: { en: 'TimescaleDB (Recommended)', fa: 'TimescaleDB (پیشنهادی)', ru: 'TimescaleDB' }, desc: { en: '', fa: '', ru: '' }, cmd: mk('timescaledb') },
-      postgresql: { label: { en: 'PostgreSQL', fa: 'PostgreSQL', ru: 'PostgreSQL' }, desc: { en: '', fa: '', ru: '' }, cmd: mk('postgresql') },
-      mysql: { label: { en: 'MySQL', fa: 'MySQL', ru: 'MySQL' }, desc: { en: '', fa: '', ru: '' }, cmd: mk('mysql') },
-      mariadb: { label: { en: 'MariaDB', fa: 'MariaDB', ru: 'MariaDB' }, desc: { en: '', fa: '', ru: '' }, cmd: mk('mariadb') },
-      sqlite: { label: { en: 'SQLite', fa: 'SQLite', ru: 'SQLite' }, desc: { en: '', fa: '', ru: '' }, cmd: mk('sqlite') },
-    },
-  };
-}
-
 function renderInstallCmdList() {
-  const list = document.getElementById('pgInstallCmdList');
+  const list = document.getElementById('rInstallCmdList');
   if (!list) return;
-  const guide = state.installGuide || defaultInstallGuide();
-  const order = ['timescaledb', 'postgresql', 'mysql', 'mariadb', 'sqlite'];
+  const guide = state.installGuide;
+  if (!guide) return;
   const lang = state.lang || 'fa';
-  list.innerHTML = order.map((id) => {
-    const item = guide.commands?.[id];
-    if (!item) return '';
+  list.innerHTML = Object.entries(guide.commands).map(([id, item]) => {
     const label = (item.label && (item.label[lang] || item.label.fa || item.label.en)) || id;
     const desc = (item.desc && (item.desc[lang] || item.desc.fa || item.desc.en)) || '';
     const cmd = item.cmd || '';
-    const codeId = `pgInstallCmd_${id}`;
-    const rec = id === 'timescaledb' ? `<span class="db-badge">${escapeHtml(t('dbRecommended'))}</span>` : '';
+    const codeId = `rInstallCmd_${id}`;
     return `<div class="install-cmd-card">
       <div class="install-cmd-card-head">
-        <strong>${escapeHtml(label)}</strong>${rec}
+        <strong>${escapeHtml(label)}</strong>
       </div>
       ${desc ? `<p class="desc-sm">${escapeHtml(desc)}</p>` : ''}
       <div class="install-cmd-row">
@@ -545,66 +514,52 @@ function renderInstallCmdList() {
     btn.addEventListener('click', () => copyText(btn.getAttribute('data-copy-id')));
   });
 
-  const owner = document.getElementById('pgOwnerKeyCmd');
-  if (owner) owner.textContent = guide.owner_temp_key_cmd || 'pasarguard cli generate-temp-key';
-  const ssh = document.getElementById('pgSshTunnelCmd');
-  if (ssh) ssh.textContent = guide.ssh_tunnel_cmd || 'ssh -L 8000:localhost:8000 user@serverip';
-  const docs = document.getElementById('pgDocsLink');
-  if (docs && guide.docs_url) docs.href = guide.docs_url;
-  const gh = document.getElementById('pgGithubLink');
-  if (gh && guide.github_url) gh.href = guide.github_url;
+  document.getElementById('rOwnerKeyCmd').textContent = guide.create_admin_cmd;
+  document.getElementById('rSshTunnelCmd').textContent = `ssh -L 8000:localhost:8000 root@${state.serverIp || 'SERVER_IP'}`;
+  document.getElementById('rDocsLink').href = guide.node_url;
+  document.getElementById('rGithubLink').href = guide.github_url;
 }
 
 function renderTutorialSteps() {
-  const ol = document.getElementById('pgTutorialSteps');
+  const ol = document.getElementById('rTutorialSteps');
   if (!ol) return;
-  const steps = t('pg.tutorialSteps');
+  const steps = t('r.tutorialSteps');
   const items = Array.isArray(steps) ? steps : [];
   ol.innerHTML = items.map((s) => `<li>${escapeHtml(s)}</li>`).join('');
 }
 
 function formatDbLabel(db) {
-  const raw = String(db || '').trim().toLowerCase();
-  if (!raw || raw === '—' || raw === '-') return '';
-  const map = {
-    sqlite: 'SQLite',
-    mysql: 'MySQL',
-    mariadb: 'MariaDB',
-    postgresql: 'PostgreSQL',
-    postgres: 'PostgreSQL',
-    timescaledb: 'TimescaleDB',
-  };
-  return map[raw] || db;
+  return DB_DISPLAY_NAMES[db] || db || '';
 }
 
-function updateWelcomePgStatus() {
-  const el = document.getElementById('welcomePgStatus');
+function updateWelcomeRStatus() {
+  const el = document.getElementById('welcomeRStatus');
   if (!el) return;
   const sys = state.systemCheck;
   el.classList.toggle('hidden', !sys);
   if (!sys) return;
-  const installed = !!(sys.pasarguard || state.panelAccess?.installed);
-  const db = formatDbLabel(sys.pasarguard_db || state.panelAccess?.db_type) || '—';
+  const installed = !!(sys.rebecca || state.panelAccess?.installed);
+  const db = formatDbLabel(sys.rebecca_db || state.panelAccess?.db_type) || '—';
   el.classList.toggle('is-ready', installed);
-  el.textContent = installed ? fmtMsg(t('welcome.pgInstalled'), { db }) : t('welcome.pgMissing');
+  el.textContent = installed ? fmtMsg(t('welcome.rInstalled'), { db }) : t('welcome.rMissing');
 }
 
 function renderInstalledSpecs() {
-  const el = document.getElementById('pgInstalledSpecs');
+  const el = document.getElementById('rInstalledSpecs');
   if (!el) return;
   const access = state.panelAccess || {};
   const sys = state.systemCheck || {};
-  const db = sys.pasarguard_db || access.db_type || '—';
-  const port = access.port || sys.pasarguard_env?.panel_port || '8000';
-  const ssl = access.ssl === true ? t('pg.specSslYes') : (access.ssl === false ? t('pg.specSslNo') : '—');
+  const db = sys.rebecca_db || access.db_type || '—';
+  const port = access.port || '8000';
+  const ssl = access.ssl === true ? t('r.specSslYes') : (access.ssl === false ? t('r.specSslNo') : '—');
   const url = access.login_url || access.dashboard_url || '';
   const rows = [
-    [t('pg.specPath'), '/opt/pasarguard', 'path'],
-    [t('pg.specDb'), db, 'text'],
-    [t('pg.specPort'), String(port), 'text'],
-    [t('pg.specSsl'), ssl, 'text'],
-    [t('pg.specEnv'), '/opt/pasarguard/.env', 'path'],
-    [t('pg.specUrl'), url || '—', url ? 'url' : 'text'],
+    [t('r.specPath'), '/opt/rebecca', 'path'],
+    [t('r.specDb'), db, 'text'],
+    [t('r.specPort'), String(port), 'text'],
+    [t('r.specSsl'), ssl, 'text'],
+    [t('r.specEnv'), '/opt/rebecca/.env', 'path'],
+    [t('r.specUrl'), url || '—', url ? 'url' : 'text'],
   ];
   el.innerHTML = rows.map(([label, value, kind]) => {
     let valHtml;
@@ -625,62 +580,62 @@ function openInstalledPanel() {
 }
 window.openInstalledPanel = openInstalledPanel;
 
-async function renderPgSetup() {
+async function renderRSetup() {
   await loadSystemCheck();
   await refreshPanelAccess();
-  const installed = !!(state.systemCheck?.pasarguard || state.panelAccess?.installed);
-  const installedCard = document.getElementById('pgInstalledCard');
-  const guide = document.getElementById('pgInstallGuide');
+  const installed = !!(state.systemCheck?.rebecca || state.panelAccess?.installed);
+  const installedCard = document.getElementById('rInstalledCard');
+  const guide = document.getElementById('rInstallGuide');
 
   // If installed: ONLY specs. If not: ONLY manual guide. Never auto-install.
   if (installed) {
     guide?.classList.add('hidden');
     installedCard?.classList.remove('hidden');
-    document.getElementById('pgInstalledActions')?.classList.remove('hidden');
-    const db = formatDbLabel(state.systemCheck?.pasarguard_db || state.panelAccess?.db_type);
-    const title = document.getElementById('pgInstalledTitle');
+    document.getElementById('rInstalledActions')?.classList.remove('hidden');
+    const db = formatDbLabel(state.systemCheck?.rebecca_db || state.panelAccess?.db_type);
+    const title = document.getElementById('rInstalledTitle');
     if (title) {
       title.textContent = db
-        ? String(t('pg.installedTitleDb') || t('pg.installedTitle')).replace('{db}', db)
-        : t('pg.installedTitle');
+        ? String(t('r.installedTitleDb') || t('r.installedTitle')).replace('{db}', db)
+        : t('r.installedTitle');
     }
-    const detail = document.getElementById('pgInstalledDetail');
-    if (detail) detail.textContent = t('pg.installedDetail');
-    const openBtn = document.getElementById('btnPgOpenPanel');
-    if (openBtn) openBtn.textContent = t('pg.openPanel');
-    const backBtn = document.getElementById('btnPgInstalledBack');
-    if (backBtn) backBtn.textContent = t('pg.back');
+    const detail = document.getElementById('rInstalledDetail');
+    if (detail) detail.textContent = t('r.installedDetail');
+    const openBtn = document.getElementById('btnROpenPanel');
+    if (openBtn) openBtn.textContent = t('r.openPanel');
+    const backBtn = document.getElementById('btnRInstalledBack');
+    if (backBtn) backBtn.textContent = t('r.back');
     renderInstalledSpecs();
     // Title/desc for status mode
-    const h2 = document.getElementById('pgH2');
-    const desc = document.getElementById('pgDesc');
-    if (h2) h2.textContent = t('pg.h2Installed');
-    if (desc) desc.textContent = t('pg.descInstalled');
+    const h2 = document.getElementById('rH2');
+    const desc = document.getElementById('rDesc');
+    if (h2) h2.textContent = t('r.h2Installed');
+    if (desc) desc.textContent = t('r.descInstalled');
   } else {
     installedCard?.classList.add('hidden');
-    document.getElementById('pgInstalledActions')?.classList.add('hidden');
+    document.getElementById('rInstalledActions')?.classList.add('hidden');
     guide?.classList.remove('hidden');
     renderInstallCmdList();
     renderTutorialSteps();
-    const h2 = document.getElementById('pgH2');
-    const desc = document.getElementById('pgDesc');
-    if (h2) h2.textContent = t('pg.h2');
-    if (desc) desc.textContent = t('pg.desc');
+    const h2 = document.getElementById('rH2');
+    const desc = document.getElementById('rDesc');
+    if (h2) h2.textContent = t('r.h2');
+    if (desc) desc.textContent = t('r.desc');
   }
-  updateWelcomePgStatus();
+  updateWelcomeRStatus();
 }
 
 async function recheckAfterManualInstall() {
-  const btn = document.getElementById('btnPgRecheck');
+  const btn = document.getElementById('btnRRecheck');
   if (btn) btn.disabled = true;
   try {
     await loadSystemCheck();
     await refreshPanelAccess();
-    await renderPgSetup();
-    const installed = !!(state.systemCheck?.pasarguard || state.panelAccess?.installed);
+    await renderRSetup();
+    const installed = !!(state.systemCheck?.rebecca || state.panelAccess?.installed);
     // After user installs manually, resume pending restore/migrate
     if (installed && state.wizardGoal && state.wizardGoal !== 'install') {
-      await continueAfterPgReady();
+      await continueAfterRReady();
     }
   } finally {
     if (btn) btn.disabled = false;
@@ -806,7 +761,7 @@ async function uploadRestoreFiles(fileList) {
 async function openRestoreBackup(uploadId, fileName, note = t('uploadSuccess')) {
   document.getElementById('restoreFormStage').classList.add('has-backup');
   const btn = document.getElementById('btnRestoreConfirm');
-  const res = await fetch(`/api/pasarguard/restore/analyze/${uploadId}`);
+  const res = await fetch(`/api/rebecca/restore/analyze/${uploadId}`);
   const analysis = await res.json();
   if (!res.ok) throw new Error(analysis.detail || 'analyze failed');
   state.restoreUploadId = uploadId;
@@ -860,18 +815,6 @@ function resetRestoreForm() {
   applyPhaseI18n();
 }
 
-async function retryRestoreStrongerHeal() {
-  // Same upload_id / analysis — re-run restore with stronger heal options.
-  if (!state.restoreUploadId || !state.restoreAnalysis?.ok) {
-    resetRestoreForm();
-    return;
-  }
-  const skip = document.getElementById('chkRestoreSkipBadUserRows');
-  if (skip) skip.checked = true;
-  state._restoreStrongerHeal = true;
-  await startRestore();
-}
-
 const DB_DISPLAY_NAMES = {
   timescaledb: 'TimescaleDB',
   postgresql: 'PostgreSQL',
@@ -919,14 +862,6 @@ function renderRestoreDbInfoCard(a) {
     matchText = s.matchBlocked;
   }
 
-  let tsHtml = '';
-  if (a.timescaledb_versions && a.timescaledb_versions.length > 0) {
-    tsHtml = `<div class="db-info-row">
-      <span class="db-info-label">${s.tsVersions}</span>
-      <span class="db-info-value">${a.timescaledb_versions.join(', ')}</span>
-    </div>`;
-  }
-
   let layoutHtml = '';
   if (a.layout && a.layout !== 'none') {
     layoutHtml = `<div class="db-info-row">
@@ -951,7 +886,7 @@ function renderRestoreDbInfoCard(a) {
         </div>
       </div>
       <div class="db-info-match ${matchClass}">${matchText}</div>
-      ${tsHtml}${layoutHtml}
+      ${layoutHtml}
     </div>
   `;
   card.classList.remove('hidden');
@@ -962,9 +897,6 @@ function renderRestoreOptions(a) {
   const lbl = document.getElementById('chkDisableNodesLabel');
   const hint = document.getElementById('chkDisableNodesHint');
   const chk = document.getElementById('chkDisableNodes');
-  const skipLbl = document.getElementById('chkRestoreSkipBadUserRowsLabel');
-  const skipHint = document.getElementById('chkRestoreSkipBadUserRowsHint');
-  const skipChk = document.getElementById('chkRestoreSkipBadUserRows');
   if (!opts) return;
   if (!a || !a.ok || a.convert_blocked) {
     opts.classList.add('hidden');
@@ -975,9 +907,6 @@ function renderRestoreOptions(a) {
   if (lbl) lbl.textContent = s.disableNodes;
   if (hint) hint.textContent = s.disableNodesHint;
   if (chk) chk.checked = false;
-  if (skipLbl) skipLbl.textContent = s.skipBadUserRows || '';
-  if (skipHint) skipHint.textContent = s.skipBadUserRowsHint || '';
-  if (skipChk && skipChk.dataset.touched !== '1') skipChk.checked = true;
   opts.classList.remove('hidden');
 }
 
@@ -1005,7 +934,7 @@ async function loadCleanupPlan(uploadId) {
   state.cleanupPlan = null;
   state.cleanupSelected = null;
   try {
-    const res = await fetch(`/api/pasarguard/cleanup/analyze/${uploadId}`);
+    const res = await fetch(`/api/rebecca/cleanup/analyze/${uploadId}`);
     if (!res.ok) return;
     const plan = await res.json();
     if (!plan || plan.available !== true) return;
@@ -1115,7 +1044,7 @@ function updateRestoreConfirmEnabled() {
   const btn = document.getElementById('btnRestoreConfirm');
   const a = state.restoreAnalysis;
   if (!btn || !a) return;
-  // Blocked conversions (e.g. mysql → sqlite) set ok=false
+  // Blocked conversions  set ok=false
   btn.disabled = !a.ok || !!a.convert_blocked;
 }
 
@@ -1137,7 +1066,7 @@ async function applyCleanupBeforeRestore(term) {
   note(s.working);
 
   try {
-    const res = await fetch('/api/pasarguard/cleanup', {
+    const res = await fetch('/api/rebecca/cleanup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ upload_id: original, rule_ids: selected }),
@@ -1176,27 +1105,16 @@ async function startRestore() {
   const term = document.getElementById('restoreLogTerminal');
 
   const disableNodes = document.getElementById('chkDisableNodes')?.checked || false;
-  const strongerHeal = !!state._restoreStrongerHeal;
-  state._restoreStrongerHeal = false;
-  const skipBadUserRows = strongerHeal
-    ? true
-    : (document.getElementById('chkRestoreSkipBadUserRows')?.checked ?? true);
   const uploadId = await applyCleanupBeforeRestore(term);
 
   try {
-    const res = await fetch('/api/pasarguard/restore', {
+    const res = await fetch('/api/rebecca/restore', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         upload_id: uploadId,
         confirmed: true,
-        force: false,
-        // Destination is always the installed PasarGuard DB
-        target_db: state.restoreAnalysis.installed_db || undefined,
-        accept_experimental: true,
         disable_nodes_after_restore: disableNodes,
-        skip_bad_user_rows: skipBadUserRows,
-        stronger_heal: strongerHeal,
       }),
     });
     const data = await res.json();
@@ -1212,8 +1130,6 @@ async function startRestore() {
 function showRestoreError(explain, logs, result) {
   setRestoreStage('error');
   renderRollback('restoreRollback', result);
-  document.getElementById('btnRestoreRetryHeal')?.classList.toggle('hidden', state.jobKind === 'database');
-  document.getElementById('restoreRetryHealHint')?.classList.toggle('hidden', state.jobKind === 'database');
   applyPhaseI18n();
   const lang = state.lang || 'fa';
   const msg = (lang === 'fa' ? explain.fa : lang === 'ru' ? explain.ru : explain.en)
@@ -1252,7 +1168,7 @@ function showRestoreError(explain, logs, result) {
 
 function renderTransferSummaryGrid(gridEl, titleEl, sectionEl, result, titleKey) {
   if (!gridEl || !sectionEl) return;
-  const prefer = ['users', 'admins', 'nodes', 'hosts', 'inbounds', 'groups', 'core_configs'];
+  const prefer = ['users', 'admins', 'nodes', 'hosts', 'inbounds', 'services'];
   const preferSet = new Set(prefer);
   let summary = Array.isArray(result?.transfer_summary) && result.transfer_summary.length
     ? result.transfer_summary
@@ -1370,47 +1286,16 @@ function showRestoreDone(result) {
     const tips = [state.jobKind === 'database'
       ? `<p class="info-note">${statusIcon('ok')}<span>${fmtMsg(t('database.downtime'), { seconds: result?.downtime_seconds ?? '?' })}</span></p>`
       : `<p class="warn-line">${statusIcon('warn')}<span>${t('restore.disableOldPanelTip')}</span></p>`];
-    const rowSkips = result?.copy_report?.row_skips || result?.skip_report || {};
-    const skipParts = Object.entries(rowSkips)
-      .map(([table, info]) => {
-        const n = Number(info?.skipped || 0);
-        return n > 0 ? `${table}: ${n}` : '';
-      })
-      .filter(Boolean);
-    tips.push(...certificateNotes(result));
     (tr(result?.warnings, state.lang) || []).forEach((text) => {
       tips.push(`<p class="warn-line">${statusIcon('warn')}<span>${escapeHtml(text)}</span></p>`);
     });
     if (result?.set_aside) {
       tips.push(`<p class="info-note">${statusIcon('warn')}<span>${escapeHtml(fmtMsg(t('database.setAside'), { path: result.set_aside }))}</span></p>`);
     }
-    if (skipParts.length) {
-      tips.push(
-        `<p class="warn-line">${statusIcon('warn')}<span>${t('restore.skippedUsersNote')}: ${skipParts.join(', ')}</span></p>`,
-      );
-    }
     if (Number(result?.attempts || 1) > 1) {
       tips.push(`<p class="info-note">${statusIcon('ok')}<span>${t('job.repaired')}</span></p>`);
     }
-    (result?.copy_report?.incomplete || []).forEach((item) => {
-      const text = fmtMsg(t('step6.incompleteCopied'), { copied: item.copied, source: item.source });
-      tips.push(`<p class="warn-line">${statusIcon('warn')}<span>${escapeHtml(transferTableLabel(item.table))}: ${escapeHtml(text)}</span></p>`);
-    });
-    const usageCleared = Number(result?.usage_rows_cleared || 0);
-    if (usageCleared > 0 || Number(result?.usage_tables_truncated || 0) > 0) {
-      const note = String(t('restore.usageTruncatedNote') || '')
-        .replace('{rows}', usageCleared.toLocaleString());
-      tips.push(
-        `<p class="info-note">${statusIcon('warn')}<span>${note}</span></p>`,
-      );
-    }
-    const clears = result?.value_clears || result?.copy_report?.value_clears || [];
-    if (Array.isArray(clears) && clears.length) {
-      tips.push(
-        `<p class="info-note">${statusIcon('warn')}<span>${t('restore.valueClearsNote')}: ${clears.length}</span></p>`,
-      );
-    }
-    // Old subscription links (pg-redirect) restored automatically from the backup
+    // Old subscription links (r-redirect) restored automatically from the backup
     const redirMsgs = (result?.redirect_restore || access.redirect_restore)?.messages || [];
     if (Array.isArray(redirMsgs)) {
       const lang = state.lang || 'fa';
@@ -1446,10 +1331,9 @@ function showRestoreDone(result) {
 // Expose for inline handlers / debugging
 window.showPhase = showPhase;
 window.startWizardGoal = startWizardGoal;
-window.continueAfterPgReady = continueAfterPgReady;
+window.continueAfterRReady = continueAfterRReady;
 window.backFromRestore = backFromRestore;
 window.startRestore = startRestore;
-window.retryRestoreStrongerHeal = retryRestoreStrongerHeal;
 window.applyUiProgress = applyUiProgress;
 window.resetRestoreForm = resetRestoreForm;
 window.setRestoreStage = setRestoreStage;

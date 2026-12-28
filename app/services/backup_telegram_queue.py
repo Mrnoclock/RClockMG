@@ -17,7 +17,7 @@ from pathlib import Path
 
 from app.config import BACKUP_PANEL_DIR
 
-log = logging.getLogger("pgclockmg.backup_telegram_queue")
+log = logging.getLogger("rclockmg.backup_telegram_queue")
 
 QUEUE_FILE = BACKUP_PANEL_DIR / "telegram_pending.json"
 _LOCK = threading.RLock()

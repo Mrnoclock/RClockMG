@@ -10,7 +10,7 @@ import httpx
 from app.services.backup_net import UnsafeDestinationError, normalize_public_http_url
 from app.services.backup_settings import load_settings
 
-log = logging.getLogger("pgclockmg.backup_notify")
+log = logging.getLogger("rclockmg.backup_notify")
 
 
 def _telegram_send_text(settings: dict, text: str) -> dict:
@@ -77,7 +77,7 @@ def notify_backup_failure(
     sched = cfg.get("schedule") or {}
     notify_tg = bool(sched.get("notify_on_failure", True))
     text = (
-        "PGClockMG backup failure\n"
+        "RClockMG backup failure\n"
         f"Trigger: {trigger}\n"
         f"Time: {at or '-'}\n"
         f"Error: {(message or 'unknown')[:500]}"

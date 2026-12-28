@@ -1,4 +1,4 @@
-"""PG-Migrator FastAPI application."""
+"""RClockMG FastAPI application."""
 
 import asyncio
 import re
@@ -15,17 +15,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from app.models import (
-    BackupCleanupRequest, DatabaseSwitchRequest, MigrationRequest, PasarguardRestoreRequest, UnlockRequest,
+    BackupCleanupRequest, DatabaseSwitchRequest, MigrationRequest, RebeccaRestoreRequest, UnlockRequest,
 )
 from app.panels import (
-    PANELS, DATABASE_TYPES, SUBSCRIPTION_LABELS, PASARGUARD_INSTALL_DBS,
-    PASARGUARD_INSTALL_COMMANDS, DOCS_INSTALL_URL, DOCS_NODE_URL, PANEL_GITHUB_URL,
-    OWNER_TEMP_KEY_CMD, SSH_TUNNEL_CMD,
+    PANELS, DATABASE_TYPES, SUBSCRIPTION_LABELS, REBECCA_INSTALL_DBS,
+    REBECCA_INSTALL_COMMANDS, CREATE_ADMIN_CMD, DOCS_NODE_URL, PANEL_GITHUB_URL,
 )
-from app.services.prerequisites import check_prerequisites, get_recommended_target_dbs, get_system_status
+from app.services.prerequisites import check_prerequisites, get_system_status
 from app.services.orchestrator import start_migration, get_job, MigrationAlreadyRunning
 from app.services.panel_job_lock import PanelJobAlreadyRunning
-from app.services.db_credentials import fill_known_connections
 from app.services.validation import validate_migration
 from app.services.upload import save_upload, get_upload_path, get_upload_analysis
 from app.services.upload_bundle import (
@@ -38,9 +36,9 @@ from app.services.archive_guard import (
     allowed_upload_bytes, looks_like_panel_backup_zip, preferred_temp_dir,
     resolve_allow_large_for_zip, safe_upload_name, is_archive_filename, sniff_archive_kind, zip_entry_limit_bytes, zip_total_limit_bytes,
 )
-from app.services.pg_access import get_panel_access_info
-from app.services.pg_restore import (
-    analyze_pasarguard_backup, start_pasarguard_restore, get_restore_job,
+from app.services.panel_access import get_panel_access_info
+from app.services.panel_restore import (
+    analyze_rebecca_backup, start_rebecca_restore, get_restore_job,
 )
 from app.services.self_uninstall import uninstall_preview, schedule_self_uninstall
 from app.services.auth import (
@@ -49,7 +47,7 @@ from app.services.auth import (
 )
 from app.config import WEB_PORT
 
-APP_VERSION = "6.0.1"
+APP_VERSION = "6.0.0"
 
 
 @asynccontextmanager
@@ -64,7 +62,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="PGClockMG",
+    title="RClockMG",
     version=APP_VERSION,
     lifespan=_lifespan,
     docs_url=None,
@@ -123,8 +121,8 @@ def _is_public_path(path: str) -> bool:
 _LOGIN_PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PGClockMG</title>
-<script>try{if(localStorage.getItem('pgclockmg-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
+<title>RClockMG</title>
+<script>try{if(localStorage.getItem('rclockmg-theme')==='light')document.documentElement.dataset.theme='light'}catch(e){}</script>
 <style>
  :root{color-scheme:dark;--bg:#09090b;--card:#111114;--fg:#fafafa;--muted:#a1a1aa;--line:rgba(255,255,255,.16);
        --box:rgba(255,255,255,.05);--brand:#fb923c;--soft:rgba(249,115,22,.14);--err:#fca5a5}
@@ -144,7 +142,7 @@ _LOGIN_PAGE = """<!doctype html>
  .err{color:var(--err);font-size:.85rem;margin-bottom:12px}
 </style></head><body>
 <form class="card" method="get" action="/login">
- <h1>PGClockMG</h1>
+ <h1>RClockMG</h1>
  %(error)s
  <p>Open the URL printed at the end of install<br>
     (<code>http://IP:PORT/?token=...</code>).<br><br>
@@ -227,7 +225,7 @@ def _active_job() -> dict | None:
     """The job running now, so a reloaded page can go back to watching it."""
     from app.services.db_switch import get_running_switch_job
     from app.services.orchestrator import get_running_migration_job
-    from app.services.pg_restore import get_running_restore_job
+    from app.services.panel_restore import get_running_restore_job
 
     for kind, find in (
         ("migrate", get_running_migration_job), ("restore", get_running_restore_job),
@@ -243,15 +241,11 @@ def _installed_panels() -> list[dict]:
     """Other panels on this server; their data can be read without an upload."""
     from app.services.panel_import import IMPORTERS
     from app.services.panel_import.live import is_installed, live_sqlite
-    from app.services.prerequisites import get_marzban_db_type, is_marzban_installed
 
-    found = [
+    return [
         {"id": p, "engine": "sqlite" if p != "hiddify" and live_sqlite(p) else PANELS[p].supported_source_dbs[-1]}
         for p in IMPORTERS if is_installed(p)
     ]
-    if is_marzban_installed():
-        found.insert(0, {"id": "marzban", "engine": get_marzban_db_type() or "sqlite"})
-    return found
 
 
 @app.get("/api/info")
@@ -265,14 +259,12 @@ def api_info():
         "web_port": WEB_PORT,
         "panels": [p.model_dump() for p in PANELS.values()],
         "database_types": DATABASE_TYPES,
-        "pasarguard_install_dbs": PASARGUARD_INSTALL_DBS,
-        "pasarguard_install_guide": {
-            "docs_url": DOCS_INSTALL_URL,
+        "rebecca_install_dbs": REBECCA_INSTALL_DBS,
+        "rebecca_install_guide": {
             "github_url": PANEL_GITHUB_URL,
             "node_url": DOCS_NODE_URL,
-            "owner_temp_key_cmd": OWNER_TEMP_KEY_CMD,
-            "ssh_tunnel_cmd": SSH_TUNNEL_CMD,
-            "commands": PASARGUARD_INSTALL_COMMANDS,
+            "create_admin_cmd": CREATE_ADMIN_CMD,
+            "commands": REBECCA_INSTALL_COMMANDS,
         },
         "subscription_labels": SUBSCRIPTION_LABELS,
         "system": get_system_status(),
@@ -292,56 +284,26 @@ def api_info():
             "max_zip_files": MAX_ZIP_FILES,
             "max_zip_ratio": MAX_ZIP_RATIO,
         },
-        "convert_rules": {
-            "sqlite_to_any": True,
-            "non_sqlite_to_sqlite": True,
-            "cross_engine": True,
-        },
     }
 
 
 
-@app.get("/api/credentials/candidates")
-def api_credential_candidates(scope: str):
-    """Scoped autofill: return plaintext password candidates for one vault scope.
-
-    Broad endpoints (``/api/info``) stay scrubbed. This route is authenticated and
-    limited to a single scope such as ``live:pasarguard``, ``live:marzban``,
-    ``upload:<id>``, or ``bundle:<id>``.
-    """
-    from app.services import secret_vault
-
-    scope = (scope or "").strip()
-    allowed_prefixes = ("live:", "upload:", "bundle:")
-    if not scope or not scope.startswith(allowed_prefixes) or "/" in scope or ".." in scope:
-        raise HTTPException(400, "invalid_scope")
-    if scope.startswith("live:") and scope not in (secret_vault.LIVE_PASARGUARD, secret_vault.LIVE_MARZBAN):
-        raise HTTPException(400, "invalid_scope")
-    cands = secret_vault.get_candidates(scope)
-    return {
-        "scope": scope,
-        "candidates": cands,
-        "primary": secret_vault.get_primary(scope),
-        "server_held": bool(secret_vault.get_primary(scope)),
-    }
-
-
-@app.get("/api/pasarguard/status")
-def api_pasarguard_status():
+@app.get("/api/rebecca/status")
+def api_rebecca_status():
     return get_panel_access_info()
 
 
-@app.get("/api/pasarguard/restore/analyze/{upload_id}")
-def api_pasarguard_restore_analyze(upload_id: str):
+@app.get("/api/rebecca/restore/analyze/{upload_id}")
+def api_rebecca_restore_analyze(upload_id: str):
     try:
-        return analyze_pasarguard_backup(upload_id=upload_id)
+        return analyze_rebecca_backup(upload_id=upload_id)
     except FileNotFoundError as e:
         raise HTTPException(404, str(e))
     except Exception as e:
         raise HTTPException(400, str(e))
 
 
-@app.get("/api/pasarguard/cleanup/analyze/{upload_id}")
+@app.get("/api/rebecca/cleanup/analyze/{upload_id}")
 def api_backup_cleanup_analyze(upload_id: str):
     """What a cleanup would remove from this backup. Never blocks the restore."""
     from app.services.backup_cleanup import analyze_cleanup, cleanup_enabled
@@ -360,7 +322,7 @@ def api_backup_cleanup_analyze(upload_id: str):
         return {"available": False, "reason": str(e), "rules": [], "default_rule_ids": []}
 
 
-@app.post("/api/pasarguard/cleanup")
+@app.post("/api/rebecca/cleanup")
 async def api_backup_cleanup(req: BackupCleanupRequest):
     """Write a cleaned copy of an upload and return it as a new upload_id.
 
@@ -372,12 +334,12 @@ async def api_backup_cleanup(req: BackupCleanupRequest):
     return await run_in_threadpool(clean_upload, req.upload_id, req.rule_ids)
 
 
-@app.post("/api/pasarguard/restore")
-async def api_pasarguard_restore(req: PasarguardRestoreRequest):
+@app.post("/api/rebecca/restore")
+async def api_rebecca_restore(req: RebeccaRestoreRequest):
     if not req.confirmed:
         raise HTTPException(400, "Confirmation required")
     try:
-        job = await start_pasarguard_restore(req.model_dump())
+        job = await start_rebecca_restore(req.model_dump())
     except PanelJobAlreadyRunning as e:
         kind_fa = "مهاجرت" if getattr(e, "kind", "") == "migrate" else "ریستور"
         raise HTTPException(
@@ -415,8 +377,8 @@ def _log_window(job, since: int, limit: int) -> dict:
     }
 
 
-@app.get("/api/pasarguard/restore/{job_id}")
-async def api_pasarguard_restore_status(job_id: str, since: int = -1):
+@app.get("/api/rebecca/restore/{job_id}")
+async def api_rebecca_restore_status(job_id: str, since: int = -1):
     job = get_restore_job(job_id)
     if not job:
         raise HTTPException(404, "Restore job not found")
@@ -431,21 +393,21 @@ async def api_pasarguard_restore_status(job_id: str, since: int = -1):
     }
 
 
-@app.get("/api/pasarguard/database")
+@app.get("/api/rebecca/database")
 async def api_database_status():
     from app.services.db_switch import switch_status
 
     return await asyncio.to_thread(switch_status)
 
 
-@app.post("/api/pasarguard/database")
+@app.post("/api/rebecca/database")
 async def api_database_switch(req: DatabaseSwitchRequest):
     from app.services.db_switch import SwitchRefused, start_switch
 
     if not req.confirmed:
         raise HTTPException(400, "Confirm the change first")
     try:
-        job = await start_switch(req.target_db, admin_gui=req.admin_gui)
+        job = await start_switch(req.target_db)
     except SwitchRefused as exc:
         raise HTTPException(400, str(exc)) from exc
     except PanelJobAlreadyRunning as exc:
@@ -453,7 +415,7 @@ async def api_database_switch(req: DatabaseSwitchRequest):
     return {"job_id": job.job_id, "status": job.status}
 
 
-@app.get("/api/pasarguard/database/{job_id}")
+@app.get("/api/rebecca/database/{job_id}")
 async def api_database_job(job_id: str, since: int = -1):
     from app.services.db_switch import get_switch_job
 
@@ -467,8 +429,8 @@ async def api_database_job(job_id: str, since: int = -1):
     }
 
 
-@app.post("/api/pasarguard/restore/{job_id}/choice")
-async def api_pasarguard_restore_choice(job_id: str, body: dict):
+@app.post("/api/rebecca/restore/{job_id}/choice")
+async def api_rebecca_restore_choice(job_id: str, body: dict):
     job = get_restore_job(job_id)
     if not job:
         raise HTTPException(404, "Restore job not found")
@@ -512,17 +474,10 @@ def api_redirect_defaults():
 
 
 @app.get("/api/prerequisites/{panel_id}")
-def api_prerequisites(
-    panel_id: str,
-    marzban_mode: str | None = None,
-    upload_id: str | None = None,
-    upload_bundle_id: str | None = None,
-):
+def api_prerequisites(panel_id: str):
     if panel_id not in PANELS:
         raise HTTPException(404, "پنل یافت نشد")
-    return check_prerequisites(
-        panel_id, marzban_mode=marzban_mode, upload_id=upload_id, upload_bundle_id=upload_bundle_id,
-    )
+    return check_prerequisites(panel_id)
 
 
 @app.get("/api/upload/{upload_id}/analysis")
@@ -534,20 +489,11 @@ def api_upload_analysis(upload_id: str):
     return analysis
 
 
-@app.get("/api/recommendations/{panel_id}/{source_db}")
-async def api_recommendations(panel_id: str, source_db: str):
-    return get_recommended_target_dbs(panel_id, source_db)
-
-
 @app.get("/api/upload-requirements")
-async def api_upload_requirements(
-    panel_id: str,
-    source_db: str | None = None,
-    marzban_mode: str | None = None,
-):
+async def api_upload_requirements(panel_id: str):
     if panel_id not in PANELS:
         raise HTTPException(404, "پنل یافت نشد")
-    return get_upload_requirements(panel_id, source_db, marzban_mode)
+    return get_upload_requirements(panel_id)
 
 
 @app.get("/api/upload-bundle/{bundle_id}")
@@ -565,11 +511,10 @@ async def api_upload(
     slot: str | None = Form(None),
     panel_id: str | None = Form(None),
     source_db: str | None = Form(None),
-    marzban_mode: str | None = Form(None),
     allow_large_upload: str | None = Form(None),
 ):
     filename = safe_upload_name(file.filename)
-    tmp_dir = Path(tempfile.mkdtemp(prefix="pg-upload-", dir=preferred_temp_dir()))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="r-upload-", dir=preferred_temp_dir()))
     tmp_path = tmp_dir / filename
     size = 0
     use_large_upload_limit = str(allow_large_upload or "").strip().lower() in ("1", "true", "yes", "on")
@@ -616,7 +561,7 @@ async def api_upload(
                 partial(
                     save_bundle_slot,
                     bid, slot or "bundle_zip", tmp_path, filename,
-                    panel_id=panel_id, source_db=source_db, marzban_mode=marzban_mode,
+                    panel_id=panel_id, source_db=source_db,
                     allow_large=use_large_upload_limit,
                 ),
             )
@@ -692,7 +637,6 @@ async def api_upload_parts(
     slot: str | None = Form(None),
     panel_id: str | None = Form(None),
     source_db: str | None = Form(None),
-    marzban_mode: str | None = Form(None),
 ):
     """Assemble split backup parts into one zip, then run the normal upload save.
 
@@ -710,7 +654,7 @@ async def api_upload_parts(
 
     use_large = str(allow_large_upload or "").strip().lower() in ("1", "true", "yes", "on")
     stream_cap = allowed_upload_bytes(True)
-    tmp_root = Path(tempfile.mkdtemp(prefix="pg-upload-parts-", dir=preferred_temp_dir()))
+    tmp_root = Path(tempfile.mkdtemp(prefix="r-upload-parts-", dir=preferred_temp_dir()))
     staged: list[tuple[str, Path]] = []
     total = 0
     try:
@@ -751,7 +695,7 @@ async def api_upload_parts(
                 def saver(path, filename, *, allow_large=False):
                     return save_bundle_slot(
                         bid, slot or "bundle_zip", path, filename,
-                        panel_id=panel_id, source_db=source_db, marzban_mode=marzban_mode,
+                        panel_id=panel_id, source_db=source_db,
                         allow_large=allow_large,
                     )
 
@@ -788,11 +732,8 @@ def _resolve_upload_params(params: dict) -> dict:
 
 
 def _migration_params(req: MigrationRequest) -> dict:
-    """The request plus everything this server can find out by itself."""
-    from app.services.secret_vault import apply_vault_passwords
-
-    params = apply_vault_passwords(_resolve_upload_params(req.model_dump()))
-    return fill_known_connections(params)
+    """The request plus what was uploaded for it."""
+    return _resolve_upload_params(req.model_dump())
 
 
 @app.post("/api/validate-migration")
@@ -950,5 +891,5 @@ async def api_self_uninstall_preview():
 
 @app.post("/api/self-uninstall")
 async def api_self_uninstall():
-    """Remove PGClockMG service and /opt/pg-migrator after a short delay."""
+    """Remove RClockMG service and /opt/r-migrator after a short delay."""
     return await schedule_self_uninstall(delay_sec=2.0)

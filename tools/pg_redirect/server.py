@@ -101,11 +101,11 @@ class RedirectApp:
         return self.path_index.get(path + "/")
 
     def live_redirect_base(self) -> str:
-        """Current PasarGuard public base (domain if set, else IP); tracks .env changes."""
+        """Current Rebecca public base (domain if set, else IP); tracks .env changes."""
         return resolve_live_base(
-            env_path=getattr(self.config, "pasarguard_env", None) or "/opt/pasarguard/.env",
+            env_path=getattr(self.config, "rebecca_env", None) or "/opt/rebecca/.env",
             fallback=self.config.redirect_base or "",
-            cache_key=f"{getattr(self.config, 'pasarguard_env', '')}|{self.config.redirect_base}",
+            cache_key=f"{getattr(self.config, 'rebecca_env', '')}|{self.config.redirect_base}",
         )
 
     def _joined(self, mapped: str, headers: dict[str, str]) -> bundle.Answer | None:
@@ -117,7 +117,7 @@ class RedirectApp:
         if not paths or "text/html" in accept:
             return None
         public = self.live_redirect_base()
-        local = local_base(self.config.pasarguard_env)
+        local = local_base(self.config.rebecca_env)
         bases = [(local, urlsplit(public).netloc, False)] if local else []
         answers = bundle.fetch_all(
             [*bases, (public, "", True)], [f"{p}/{client}" if client else p for p in paths], headers,

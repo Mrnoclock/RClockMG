@@ -1,4 +1,4 @@
-"""Daily: take renewed certificates over into the copies PGClockMG made.
+"""Daily: take renewed certificates over into the copies RClockMG made.
 
 Certbot and acme.sh renew their own files. pg-redirect keeps the certificate in its config
 (it may not read /etc/letsencrypt), and the panel container only sees its data folder, so
@@ -131,7 +131,7 @@ def renew_panel(certs: Path, roots: Iterable[Path], now: float) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("/etc/pg-redirect/config.json"))
-    parser.add_argument("--certs", type=Path, default=Path("/var/lib/pasarguard/certs"))
+    parser.add_argument("--certs", type=Path, default=Path("/var/lib/rebecca/certs"))
     parser.add_argument("--root", type=Path, action="append", help="where renewed certificates are")
     parser.add_argument("--restart-redirect", default="")
     parser.add_argument("--restart-panel", default="")

@@ -1,6 +1,6 @@
 """One old link that stood for several users (3x-ui clients sharing a subId).
 
-PasarGuard has one subscription for each user, so their answers are fetched from the panel
+Rebecca has one subscription for each user, so their answers are fetched from the panel
 on this machine and joined into one of the same format.
 """
 

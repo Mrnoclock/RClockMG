@@ -1,8 +1,7 @@
-"""Count rows in pg_dump / mysqldump text for PasarGuard panel tables.
+"""Count rows in a mysqldump of a Rebecca panel.
 
-Used by backup verification and restore analysis. Scans the full file in a
-streaming fashion so large Timescale dumps (DDL-heavy prefix) are not
-mis-read as empty when ``users`` data appears late in the file.
+Used by backup verification and restore analysis. Scans the full file in a streaming
+fashion, so tables late in a large dump are not taken for empty.
 """
 
 from __future__ import annotations
@@ -12,20 +11,9 @@ from pathlib import Path
 from typing import Iterable
 
 # Panel tables we surface in backup manifests / empty-dump checks
-STAT_TABLES = ("users", "nodes", "admins", "inbounds", "hosts", "groups")
+STAT_TABLES = ("users", "nodes", "admins", "inbounds", "hosts", "services")
 
-# Broader set for restore expected-count estimates
-RESTORE_COUNT_TABLES = STAT_TABLES + (
-    "settings",
-    "users_groups_association",
-    "inbounds_groups_association",
-    "core_configs",
-)
-
-_TABLE_ALT = (
-    "users|nodes|admins|inbounds|hosts|groups|settings|"
-    "users_groups_association|inbounds_groups_association|core_configs"
-)
+_TABLE_ALT = "|".join(STAT_TABLES)
 
 _COPY_HEAD = re.compile(
     rf"""(?ix)
@@ -74,17 +62,6 @@ def _count_insert_value_tuples(chunk: str) -> int:
     return n
 
 
-def estimate_sql_dump_counts_from_text(
-    sql_text: str,
-    tables: Iterable[str] = STAT_TABLES,
-) -> dict[str, int | None]:
-    """In-memory variant (tests / small blobs). Same semantics as file scan."""
-    table_set = tuple(tables)
-    if not sql_text:
-        return {t: None for t in table_set}
-    return _scan_sql_lines(sql_text.splitlines(keepends=True), table_set)
-
-
 def scan_sql_dump_file(
     path: Path,
     tables: Iterable[str] = STAT_TABLES,
@@ -98,11 +75,6 @@ def scan_sql_dump_file(
     table_set = tuple(tables)
     with path.open("r", encoding="utf-8", errors="ignore", newline="") as fh:
         return _scan_sql_lines_meta(fh, table_set)
-
-
-def _scan_sql_lines(lines, tables: tuple[str, ...]) -> dict[str, int | None]:
-    meta = _scan_sql_lines_meta(lines, tables)
-    return meta["counts"]  # type: ignore[return-value]
 
 
 def _scan_sql_lines_meta(lines, tables: tuple[str, ...]) -> dict[str, object]:
@@ -244,19 +216,7 @@ def assert_dump_compatible_with_live_users(
 
 
 def dump_versions(path: Path) -> dict[str, str]:
-    """Database server and schema revision written inside a SQL dump."""
-    import mmap
-
-    found: dict[str, str] = {}
-    if not path.stat().st_size:
-        return found
-    with path.open("rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as data:
-        server = re.search(rb"(?:Dumped from database version|Server version)\s+([\w.\-]+)", data[:4096])
-        if server:
-            found["database"] = server.group(1).decode()
-        revision = re.search(
-            rb"INSERT INTO [`\"]?alembic_version[`\"]? [^;]*?'([0-9a-z_]+)'"
-            rb"|COPY (?:public\.)?alembic_version [^\n]*\n([0-9a-z_]+)", data)
-        if revision:
-            found["schema"] = (revision.group(1) or revision.group(2)).decode()
-    return found
+    """Database server a SQL dump came from."""
+    with path.open("rb") as fh:
+        server = re.search(rb"Server version\s+([\w.\-]+)", fh.read(4096))
+    return {"database": server.group(1).decode()} if server else {}

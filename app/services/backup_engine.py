@@ -1,4 +1,4 @@
-"""Create PasarGuard full-bundle backups compatible with PGClockMG restore."""
+"""Create Rebecca full-bundle backups compatible with RClockMG restore."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import re
 import shutil
 import sqlite3
 import subprocess
-import tarfile
 import tempfile
 import threading
 import time
@@ -17,35 +16,27 @@ import uuid
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 from app.config import (
     BACKUP_DIR,
-    PG_BACKUP_INSTALL_DIR,
+    R_BACKUP_INSTALL_DIR,
     BACKUP_JOBS_DIR,
-    PASARGUARD_DATA,
-    PASARGUARD_DIR,
-    PASARGUARD_ENV,
+    REBECCA_DATA,
+    REBECCA_DIR,
+    REBECCA_ENV,
     WORK_DIR,
 )
-from app.services import server_extras
-from app.services.env_migration import (
-    detect_db_type_from_env,
-    get_pasarguard_admin_connection,
-    parse_sqlalchemy_url,
-    read_env_var,
-    sqlite_fs_path_from_url,
-)
-from app.services.pasarguard_ops import compose_file_prefix, mysql_client_bins, resolve_db_service
-from app.services.prerequisites import get_pasarguard_db_type, is_pasarguard_installed
+from app.services import db_copy, rebecca_ops
+from app.services.env_migration import read_env_var
 from app.services.sql_dump_counts import (
     STAT_TABLES,
     assert_dump_compatible_with_live_users,
-    estimate_sql_dump_counts_from_text,
+    dump_versions,
     scan_sql_dump_file,
 )
 
-LogFn = Callable[[str], None]
+# Dumped separately, made again by Rebecca, or not needed on another server.
+_NOT_COPIED = {"db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm", "mysql", "mariadb", "logs", "xray-core", "backup", "backups"}
 
 _CREATE_LOCK = threading.Lock()
 _jobs: dict[str, dict] = {}
@@ -56,11 +47,6 @@ _jobs_lock = threading.Lock()
 _SQL_DUMP_MARKERS = re.compile(
     rb"(?is)(?:CREATE\s+TABLE|INSERT\s+INTO|\bCOPY\s+(?:public\.)?[\"']?\w+|PRAGMA\s+)"
 )
-
-
-def _compose_exec_base() -> list[str]:
-    """``docker compose [-f …] exec -T`` including multi-worker overlay files."""
-    return ["docker", "compose", *compose_file_prefix(), "exec", "-T"]
 
 
 def _sql_dump_looks_complete(path: Path) -> bool:
@@ -94,8 +80,6 @@ def _dump_footer_present(path: Path, db_type: str) -> bool:
             tail = f.read().lower()
     except OSError:
         return True  # cannot tell — never warn on I/O doubt
-    if db_type in ("postgresql", "timescaledb"):
-        return b"database dump complete" in tail or b"dump complete" in tail
     if db_type in ("mysql", "mariadb"):
         return b"dump completed" in tail
     return True
@@ -137,7 +121,7 @@ def _set_progress(job: dict, pct: int, phase: str | None = None) -> None:
 
 
 def cleanup_stale_staging(max_age_sec: int = 6 * 3600) -> int:
-    """Remove orphaned ``pg-backup-*`` staging dirs left by a crash/restart mid-backup.
+    """Remove orphaned ``r-backup-*`` staging dirs left by a crash/restart mid-backup.
 
     Only dirs older than ``max_age_sec`` and only while no backup is running here.
     """
@@ -146,11 +130,11 @@ def cleanup_stale_staging(max_age_sec: int = 6 * 3600) -> int:
     removed = 0
     now = time.time()
     try:
-        candidates = list(WORK_DIR.glob("pg-backup-*"))
+        candidates = list(WORK_DIR.glob("r-backup-*"))
     except OSError:
         return 0
     for path in candidates:
-        if not path.is_dir() or path.name.startswith("pg-backup-analyze-"):
+        if not path.is_dir() or path.name.startswith("r-backup-analyze-"):
             continue
         try:
             if now - path.stat().st_mtime < max_age_sec:
@@ -166,206 +150,6 @@ def get_backup_job(job_id: str) -> dict | None:
     with _jobs_lock:
         job = _jobs.get(job_id)
         return dict(job) if job else None
-
-
-def _parse_count_output(text: str) -> int | None:
-    """Extract a COUNT(*) integer from docker client stdout/stderr noise."""
-    for line in reversed((text or "").strip().splitlines()):
-        s = line.strip().strip('"').strip("'")
-        if s.isdigit():
-            return int(s)
-    return None
-
-
-def _pg_count_credentials(db_type: str) -> list[tuple[str, str, str]]:
-    """Ordered (user, password, database) candidates for live COUNT queries."""
-    text = ""
-    if PASARGUARD_ENV.is_file():
-        try:
-            text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            text = ""
-    admin = get_pasarguard_admin_connection(db_type, env_text=text)
-    url = read_env_var(text, "SQLALCHEMY_DATABASE_URL") or ""
-    parsed = {}
-    try:
-        parsed = parse_sqlalchemy_url(url, text) if url else {}
-    except Exception:
-        parsed = {}
-    database = (
-        admin.get("database")
-        or parsed.get("database")
-        or read_env_var(text, "POSTGRES_DB")
-        or read_env_var(text, "DB_NAME")
-        or "pasarguard"
-    )
-    pairs: list[tuple[str, str]] = []
-    def _add(user: str | None, password: str | None) -> None:
-        u = (user or "").strip()
-        p = password if password is not None else ""
-        if not u:
-            return
-        key = (u, p)
-        if key not in pairs:
-            pairs.append(key)
-
-    # Prefer SQLAlchemy / app user first — healthy panel already uses these.
-    # POSTGRES_PASSWORD often drifts from DB_PASSWORD after restore.
-    _add(parsed.get("user"), parsed.get("password"))
-    _add(read_env_var(text, "DB_USER"), read_env_var(text, "DB_PASSWORD"))
-    _add(admin.get("user"), admin.get("password"))
-    _add(read_env_var(text, "POSTGRES_USER"), read_env_var(text, "POSTGRES_PASSWORD"))
-    _add("postgres", read_env_var(text, "POSTGRES_PASSWORD") or read_env_var(text, "DB_PASSWORD"))
-    _add("pasarguard", read_env_var(text, "DB_PASSWORD") or read_env_var(text, "POSTGRES_PASSWORD"))
-    # Cross-try passwords with each username (common when POSTGRES_PASSWORD ≠ DB_PASSWORD)
-    users = list(dict.fromkeys(u for u, _ in pairs))
-    pwds = list(dict.fromkeys(p for _, p in pairs if p))
-    for u in users:
-        for p in pwds:
-            _add(u, p)
-    return [(u, p, database) for u, p in pairs]
-
-
-def _mysql_count_credentials(db_type: str) -> list[tuple[str, str, str]]:
-    text = ""
-    if PASARGUARD_ENV.is_file():
-        try:
-            text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            text = ""
-    admin = get_pasarguard_admin_connection(db_type, env_text=text)
-    url = read_env_var(text, "SQLALCHEMY_DATABASE_URL") or ""
-    parsed = {}
-    try:
-        parsed = parse_sqlalchemy_url(url, text) if url else {}
-    except Exception:
-        parsed = {}
-    database = (
-        admin.get("database")
-        or parsed.get("database")
-        or read_env_var(text, "MYSQL_DATABASE")
-        or read_env_var(text, "DB_NAME")
-        or "pasarguard"
-    )
-    pairs: list[tuple[str, str]] = []
-    def _add(user: str | None, password: str | None) -> None:
-        u = (user or "").strip()
-        if not u:
-            return
-        key = (u, password if password is not None else "")
-        if key not in pairs:
-            pairs.append(key)
-
-    # Prefer SQLAlchemy / app user first — healthy panel already uses these.
-    # MYSQL_ROOT_PASSWORD often drifts from DB_PASSWORD after restore.
-    _add(parsed.get("user"), parsed.get("password"))
-    _add(
-        read_env_var(text, "MYSQL_USER") or read_env_var(text, "DB_USER"),
-        read_env_var(text, "MYSQL_PASSWORD") or read_env_var(text, "DB_PASSWORD"),
-    )
-    _add(admin.get("user"), admin.get("password"))
-    _add("root", read_env_var(text, "MYSQL_ROOT_PASSWORD") or admin.get("password"))
-    users = list(dict.fromkeys(u for u, _ in pairs))
-    pwds = list(dict.fromkeys(p for _, p in pairs if p))
-    for u in users:
-        for p in pwds:
-            _add(u, p)
-    return [(u, p, database) for u, p in pairs]
-
-
-def _docker_sql_counts(db_type: str) -> dict[str, int | None]:
-    """COUNT PasarGuard tables via docker compose for mysql/mariadb/pg/timescale."""
-    out: dict[str, int | None] = {t: None for t in STAT_TABLES}
-    svc = resolve_db_service(db_type)
-    if not svc:
-        # Soft-family fallback: try the other service name in the family
-        for alt in (("postgresql", "timescaledb"), ("timescaledb", "postgresql"),
-                    ("mysql", "mariadb"), ("mariadb", "mysql")):
-            if db_type == alt[0]:
-                svc = resolve_db_service(alt[1])
-                if svc:
-                    break
-    if not svc:
-        return out
-
-    if db_type in ("mysql", "mariadb"):
-        creds = _mysql_count_credentials(db_type)
-        bins = mysql_client_bins(db_type, svc)
-        working: tuple[str, str, str, str] | None = None  # user, pwd, db, binary
-        for user, password, database in creds:
-            for binary in bins:
-                ok, text = _run(
-                    [
-                        *_compose_exec_base(),
-                        "-e", f"MYSQL_PWD={password}",
-                        svc, binary, "-u", user, "-N", "-e",
-                        "SELECT COUNT(*) FROM `users`;", database,
-                    ],
-                    cwd=str(PASARGUARD_DIR),
-                    timeout=60,
-                )
-                if ok and _parse_count_output(text) is not None:
-                    working = (user, password, database, binary)
-                    break
-            if working:
-                break
-        if not working:
-            return out
-        user, password, database, binary = working
-        for table in STAT_TABLES:
-            ok, text = _run(
-                [
-                    *_compose_exec_base(),
-                    "-e", f"MYSQL_PWD={password}",
-                    svc, binary, "-u", user, "-N", "-e",
-                    f"SELECT COUNT(*) FROM `{table}`;", database,
-                ],
-                cwd=str(PASARGUARD_DIR),
-                timeout=60,
-            )
-            if ok:
-                out[table] = _parse_count_output(text)
-        return out
-
-    # PostgreSQL / TimescaleDB
-    creds = _pg_count_credentials(db_type)
-    working_pg: tuple[str, str, str] | None = None
-    for user, password, database in creds:
-        ok, text = _run(
-            [
-                *_compose_exec_base(),
-                "-e", f"PGPASSWORD={password}",
-                svc, "psql", "-U", user, "-d", database, "-At", "-v", "ON_ERROR_STOP=1",
-                "-c", 'SELECT COUNT(*) FROM "users";',
-            ],
-            cwd=str(PASARGUARD_DIR),
-            timeout=60,
-        )
-        if ok and _parse_count_output(text) is not None:
-            working_pg = (user, password, database)
-            break
-    if not working_pg:
-        return out
-    user, password, database = working_pg
-    for table in STAT_TABLES:
-        ok, text = _run(
-            [
-                *_compose_exec_base(),
-                "-e", f"PGPASSWORD={password}",
-                svc, "psql", "-U", user, "-d", database, "-At", "-v", "ON_ERROR_STOP=1",
-                "-c", f'SELECT COUNT(*) FROM "{table}";',
-            ],
-            cwd=str(PASARGUARD_DIR),
-            timeout=60,
-        )
-        if ok:
-            out[table] = _parse_count_output(text)
-    return out
-
-
-def _estimate_sql_dump_counts(sql_text: str) -> dict[str, int | None]:
-    """Best-effort row counts from pg_dump / mysqldump text for manifest display."""
-    return estimate_sql_dump_counts_from_text(sql_text)
 
 
 def _counts_from_dump_artifact(dump_path: Path, db_type: str) -> dict[str, int | None]:
@@ -399,7 +183,7 @@ def _merge_counts(
 
 
 def _enrich_manifest_from_zip(path: Path, meta: dict) -> dict:
-    """Fill missing counts/db_type from the zip's pgclockmg-manifest.json."""
+    """Fill missing counts/db_type from the zip's rclockmg-manifest.json."""
     counts = meta.get("counts") if isinstance(meta.get("counts"), dict) else {}
     has_counts = any(isinstance(counts.get(t), int) for t in STAT_TABLES)
     if has_counts and meta.get("db_type"):
@@ -408,7 +192,7 @@ def _enrich_manifest_from_zip(path: Path, meta: dict) -> dict:
         with zipfile.ZipFile(path, "r") as zf:
             names = zf.namelist()
             man_name = next(
-                (n for n in names if n == "pgclockmg-manifest.json" or n.endswith("/pgclockmg-manifest.json")),
+                (n for n in names if n == "rclockmg-manifest.json" or n.endswith("/rclockmg-manifest.json")),
                 None,
             )
             if not man_name:
@@ -427,19 +211,19 @@ def _enrich_manifest_from_zip(path: Path, meta: dict) -> dict:
 
 
 def resolve_backup_manifest(path: Path) -> dict:
-    """Sidecar meta merged with in-zip pgclockmg-manifest (fills missing counts)."""
+    """Sidecar meta merged with in-zip rclockmg-manifest (fills missing counts)."""
     meta = _read_sidecar_meta(path) or {}
     return _enrich_manifest_from_zip(path, meta)
 
 
 def server_backup_dirs() -> list[Path]:
     """The wizard's own folder and the backup panel's, which is a separate install."""
-    return list(dict.fromkeys([BACKUP_DIR, PG_BACKUP_INSTALL_DIR / "backups"]))
+    return list(dict.fromkeys([BACKUP_DIR, R_BACKUP_INSTALL_DIR / "backups"]))
 
 
 def list_backup_files(folders: list[Path] | None = None) -> list[dict]:
     items: list[dict] = []
-    found = {p.name: p for d in reversed(folders or [BACKUP_DIR]) for p in d.glob("pgclockmg-*.zip")}
+    found = {p.name: p for d in reversed(folders or [BACKUP_DIR]) for p in d.glob("rclockmg-*.zip")}
     for path in sorted(found.values(), key=lambda p: p.stat().st_mtime, reverse=True):
         meta = resolve_backup_manifest(path)
         st = path.stat()
@@ -477,7 +261,7 @@ def test_backup_file(backup_id: str) -> dict | None:
 def add_backup_file(source) -> dict:
     """Store an uploaded backup next to the others, once it has proved to be one."""
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = BACKUP_DIR / f"pgclockmg-{_stamp()}-upload.zip"
+    out_path = BACKUP_DIR / f"rclockmg-{_stamp()}-upload.zip"
     partial = out_path.with_suffix(".zip.partial")
     try:
         with partial.open("wb") as out:
@@ -541,7 +325,7 @@ def apply_retention(keep: int | None = None, keep_days: int | None = None, *, ke
     count = keep_count if keep_count is not None else keep
     count = max(1, int(count if count is not None else 10))
     days = max(0, int(keep_days if keep_days is not None else 0))
-    files = sorted(BACKUP_DIR.glob("pgclockmg-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
+    files = sorted(BACKUP_DIR.glob("rclockmg-*.zip"), key=lambda p: p.stat().st_mtime, reverse=True)
     now = time.time()
 
     newest_verified: Path | None = None
@@ -652,24 +436,17 @@ def verify_backup_archive(
 def estimate_backup_source_bytes() -> int:
     """Best-effort size of data that will be dumped/copied into the backup zip.
 
-    Must mirror ``_collect_extra_files`` — never walk all of ``/opt/pasarguard``
+    Must mirror ``_collect_extra_files`` — never walk all of ``/opt/rebecca``
     (compose caches / project trees are not packaged and inflated disk preflight
     falsely blocked backups after the v4.6.0 UX harden).
     """
     floor = 64 * 1024 * 1024  # 64 MiB
     try:
-        if not is_pasarguard_installed() or not PASARGUARD_ENV.is_file():
+        if not rebecca_ops.installed() or not REBECCA_ENV.is_file():
             return floor
-        env_text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-        db_type = get_pasarguard_db_type() or detect_db_type_from_env(env_text, prefer_compose=True) or "sqlite"
-        total = 0
-        if db_type == "sqlite":
-            path = _resolve_sqlite_path(env_text)
-            if path.is_file():
-                total += int(path.stat().st_size)
-        else:
-            # Server DB dump size is unknown cheaply — use a conservative floor.
-            total += 256 * 1024 * 1024
+        database = rebecca_ops.database()
+        # A server's dump size is unknown cheaply — use a conservative floor.
+        total = Path(database.path).stat().st_size if database.sqlite and Path(database.path).is_file() else 256 * 1024 * 1024
 
         def _add_file(p: Path) -> None:
             nonlocal total
@@ -692,16 +469,9 @@ def estimate_backup_source_bytes() -> int:
                         return
 
         # Same payload as _collect_extra_files (data tree + light opt extras).
-        skip_files = {
-            "db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm",
-        }
-        skip_dirs = {
-            "mysql", "mariadb", "postgresql", "postgres", "timescaledb",
-            "pgdata", "pgbouncer",
-        }
-        if PASARGUARD_DATA.is_dir():
-            for child in PASARGUARD_DATA.iterdir():
-                if child.name in skip_files or child.name in skip_dirs:
+        if REBECCA_DATA.is_dir():
+            for child in REBECCA_DATA.iterdir():
+                if child.name in _NOT_COPIED or ".bak" in child.name:
                     continue
                 if child.is_file():
                     _add_file(child)
@@ -710,7 +480,7 @@ def estimate_backup_source_bytes() -> int:
                     if total > 20 * 1024 * 1024 * 1024:
                         return total
 
-        _add_file(PASARGUARD_ENV)
+        _add_file(REBECCA_ENV)
         for name in (
             "docker-compose.yml",
             "docker-compose.yaml",
@@ -719,9 +489,7 @@ def estimate_backup_source_bytes() -> int:
             "xray_config.json",
             "config.json",
         ):
-            _add_file(PASARGUARD_DIR / name)
-        for path in server_extras.sources():
-            _add_tree(path)
+            _add_file(REBECCA_DIR / name)
 
         return max(total, floor)
     except Exception:
@@ -852,32 +620,24 @@ def _copy_tree_filtered(
 
 
 def live_panel_stats() -> dict:
-    """Best-effort live counts from the installed PasarGuard database."""
+    """Best-effort live counts from the installed Rebecca database."""
     result = {
         "ok": False,
         "db_type": None,
         "counts": {t: None for t in STAT_TABLES},
         "error": None,
     }
-    if not is_pasarguard_installed():
-        result["error"] = "pasarguard_not_installed"
+    if not rebecca_ops.installed():
+        result["error"] = "rebecca_not_installed"
         return result
-    db_type = get_pasarguard_db_type() or "sqlite"
-    result["db_type"] = db_type
     try:
-        if db_type == "sqlite":
-            env_text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore") if PASARGUARD_ENV.is_file() else ""
-            path = _resolve_sqlite_path(env_text)
-            if not path.is_file():
-                result["error"] = "sqlite_missing"
-                return result
-            counts = _sqlite_counts(path)
-            result["counts"] = counts
-            result["ok"] = True
+        database = rebecca_ops.database()
+        result["db_type"] = database.engine
+        if database.sqlite and not Path(database.path).is_file():
+            result["error"] = "sqlite_missing"
             return result
-        counts = _docker_sql_counts(db_type)
-        result["counts"] = counts
-        result["ok"] = any(v is not None for v in counts.values())
+        result["counts"] = db_copy.live_counts(database, STAT_TABLES)
+        result["ok"] = any(v is not None for v in result["counts"].values())
         return result
     except Exception as exc:
         result["error"] = str(exc)
@@ -885,355 +645,53 @@ def live_panel_stats() -> dict:
 
 
 def _sqlite_counts(path: Path) -> dict[str, int | None]:
-    out: dict[str, int | None] = {t: None for t in STAT_TABLES}
     try:
-        conn = _sqlite_connect_ro(path, timeout=10)
+        return db_copy.live_counts(rebecca_ops.Database("sqlite", path=str(path)), STAT_TABLES)
     except sqlite3.Error:
-        return out
+        return dict.fromkeys(STAT_TABLES)
+
+
+def _dump_sqlite(source: Path, dest: Path, job: dict) -> None:
+    if not source.is_file():
+        raise RuntimeError(f"SQLite database not found at {source}")
+    _log(job, f"Copying SQLite database from {source}…")
+    src, dst = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True, timeout=120), sqlite3.connect(dest)
     try:
-        cur = conn.cursor()
-        for table in STAT_TABLES:
-            try:
-                cur.execute(f'SELECT COUNT(*) FROM "{table}"')
-                out[table] = int(cur.fetchone()[0])
-            except sqlite3.Error:
-                out[table] = None
+        src.backup(dst)
     finally:
-        conn.close()
-    return out
-
-
-def _normalize_sqlite_fs_path(raw: str | Path) -> Path:
-    """Collapse UNC-style ``//path`` into a normal absolute Unix path."""
-    s = str(raw).strip().split("?", 1)[0].split("#", 1)[0]
-    if s.startswith("//") or s.startswith("\\\\"):
-        s = "/" + s.lstrip("/\\")
-    return Path(s).expanduser()
-
-
-def _sqlite_connect_ro(path: Path, *, timeout: float = 120) -> sqlite3.Connection:
-    """Open SQLite read-only via a proper ``file:///...`` URI (never ``file://host``)."""
-    path = _normalize_sqlite_fs_path(path)
-    # resolve() also collapses //host-style paths on Linux
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    uri = resolved.as_uri() + "?mode=ro"
-    return sqlite3.connect(uri, uri=True, timeout=timeout)
-
-
-def _resolve_sqlite_path(env_text: str = "") -> Path:
-    """Prefer SQLALCHEMY sqlite path from .env; fall back to official data dir.
-
-    Covers absolute, relative, aiosqlite, query strings, and miswritten slash counts
-    so backup never opens ``file://var/...`` (invalid URI authority).
-    """
-    url = read_env_var(env_text, "SQLALCHEMY_DATABASE_URL") or ""
-    candidates: list[Path] = []
-
-    parsed = sqlite_fs_path_from_url(url)
-    if parsed:
-        p = _normalize_sqlite_fs_path(parsed)
-        if not p.is_absolute():
-            # Relative paths: try PasarGuard data dir, then install dir, then cwd
-            candidates.append(PASARGUARD_DATA / p)
-            candidates.append(PASARGUARD_DIR / p)
-            candidates.append(Path.cwd() / p)
-        else:
-            candidates.append(p)
-            # Docker-style /var/lib/pasarguard/... may also exist under PASARGUARD_DATA
-            try:
-                posix = p.as_posix()
-                if posix.startswith("/var/lib/pasarguard/"):
-                    rel = posix[len("/var/lib/pasarguard/") :]
-                    if rel:
-                        candidates.append(PASARGUARD_DATA / rel)
-            except Exception:
-                pass
-
-    candidates.append(PASARGUARD_DATA / "db.sqlite3")
-    # Deduplicate while preserving order
-    seen: set[str] = set()
-    ordered: list[Path] = []
-    for c in candidates:
-        key = str(c)
-        if key in seen:
-            continue
-        seen.add(key)
-        ordered.append(c)
-
-    for c in ordered:
-        if c.is_file():
-            return _normalize_sqlite_fs_path(c)
-    # Prefer a candidate whose parent exists (for clearer errors / upcoming create)
-    for c in ordered:
-        if c.parent.is_dir():
-            return _normalize_sqlite_fs_path(c)
-    return _normalize_sqlite_fs_path(PASARGUARD_DATA / "db.sqlite3")
-
-
-def _dump_sqlite(dest: Path, job: dict, *, env_text: str = "") -> None:
-    src = _resolve_sqlite_path(env_text)
-    src = _normalize_sqlite_fs_path(src)
-    if not src.is_file():
-        raise RuntimeError(f"SQLite database not found at {src}")
-    _log(job, f"Copying SQLite database from {src}…")
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    src_conn = _sqlite_connect_ro(src, timeout=120)
-    try:
-        dst_conn = sqlite3.connect(str(dest))
-        try:
-            with dst_conn:
-                src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-    finally:
-        src_conn.close()
-    if dest.stat().st_size < 64:
-        raise RuntimeError("SQLite backup copy is empty")
-
-
-def _safe_db_ident(value: str | None, *, fallback: str | None = None, kind: str = "database") -> str:
-    """Reject empty / path-like / URI-tainted DB identifiers from misparsed .env URLs."""
-    raw = (value or "").strip()
-    if not raw:
-        if fallback is not None:
-            return fallback
-        raise RuntimeError(f"Missing {kind} name in PasarGuard .env")
-    # Never allow filesystem or URI fragments to leak into docker dump args
-    if raw.startswith(("/", ".", "file:")) or "://" in raw or "\\" in raw:
-        raise RuntimeError(f"Invalid {kind} name from .env: {raw!r}")
-    if not re.fullmatch(r"[A-Za-z0-9_$-]{1,128}", raw):
-        raise RuntimeError(f"Unsafe {kind} name from .env: {raw!r}")
-    return raw
-
-
-def _dump_postgres(db_type: str, dest: Path, job: dict) -> None:
-    svc = resolve_db_service(db_type)
-    if not svc:
-        raise RuntimeError(f"No Docker DB service found for {db_type}")
-    # Same credential matrix as live COUNT probes — one password for every user
-    # fails when restore left MYSQL/POSTGRES_ROOT out of sync with the app URL.
-    creds = _pg_count_credentials(db_type)
-    if not creds:
-        raise RuntimeError("No PostgreSQL credentials found in PasarGuard .env")
-    last_err = ""
-    refused = ("password authentication failed", "does not exist")  # a wrong guess, not the cause
-    tried: set[tuple[str, str]] = set()
-    for user_raw, password, database_raw in creds:
-        try:
-            user = _safe_db_ident(str(user_raw), kind="user")
-            database = _safe_db_ident(database_raw, fallback="pasarguard", kind="database")
-        except RuntimeError:
-            continue
-        key = (user, password)
-        if key in tried:
-            continue
-        tried.add(key)
-        _log(job, f"Running pg_dump via {svc} as {user} (db={database})…")
-        cmd = [
-            *_compose_exec_base(),
-            "-e", f"PGPASSWORD={password}",
-            svc, "pg_dump",
-            "-U", user,
-            "-d", database,
-            "--clean",
-            "--if-exists",
-            "--no-owner",
-            "--no-acl",
-            "--encoding=UTF8",
-        ]
-        # Keep TimescaleDB extension DDL in the dump for native Timescale restores.
-        try:
-            with dest.open("wb") as out:
-                proc = subprocess.Popen(
-                    cmd,
-                    cwd=str(PASARGUARD_DIR),
-                    stdout=out,
-                    stderr=subprocess.PIPE,
-                )
-                _, err = proc.communicate(timeout=1800)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            raise RuntimeError("pg_dump timed out")
-        if proc.returncode == 0 and _dump_artifact_ok(dest, sql=True):
-            # Best-effort globals (roles) — used by some restore paths; safe to ignore failure
-            globals_path = dest.parent / "globals.sql"
-            try:
-                gcmd = [
-                    *_compose_exec_base(),
-                    "-e", f"PGPASSWORD={password}",
-                    svc, "pg_dumpall",
-                    "-U", user,
-                    "--globals-only",
-                    "--no-role-passwords",
-                ]
-                with globals_path.open("wb") as gout:
-                    gproc = subprocess.Popen(
-                        gcmd,
-                        cwd=str(PASARGUARD_DIR),
-                        stdout=gout,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    gproc.communicate(timeout=120)
-                if not globals_path.is_file() or globals_path.stat().st_size < 16:
-                    globals_path.unlink(missing_ok=True)
-                else:
-                    _log(job, "Included globals.sql (roles)")
-            except Exception:
-                try:
-                    globals_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            _log(job, f"pg_dump ok (as {user})")
-            return
-        found = (err or b"").decode("utf-8", errors="replace")[-1500:]
-        wrong_login = "FATAL" in found and any(x in found for x in refused)
-        if found and (not last_err or not wrong_login):
-            last_err = found
-    raise RuntimeError(last_err or "pg_dump failed")
-
-
-def _dump_mysql(db_type: str, dest: Path, job: dict) -> None:
-    svc = resolve_db_service(db_type)
-    if not svc:
-        raise RuntimeError(f"No Docker DB service found for {db_type}")
-    # Cross-try every user×password from .env / SQLAlchemy URL — same matrix the
-    # healthy panel already authenticates with. After restore, MYSQL_ROOT_PASSWORD
-    # may drift from DB_PASSWORD; a single-password dump then falsely fails.
-    creds = _mysql_count_credentials(db_type)
-    if not creds:
-        raise RuntimeError("No MySQL credentials found in PasarGuard .env")
-    dump_bins = ["mysqldump", "mariadb-dump"]
-    if "maria" in (svc or "").lower() or db_type == "mariadb":
-        dump_bins = ["mariadb-dump", "mysqldump"]
-    last_err = ""
-    tried: set[tuple[str, str, str]] = set()
-    logged_db = False
-    for user_raw, password, database_raw in creds:
-        try:
-            user = _safe_db_ident(str(user_raw), kind="user")
-            database = _safe_db_ident(database_raw, fallback="pasarguard", kind="database")
-        except RuntimeError:
-            continue
-        if not logged_db:
-            _log(job, f"Running mysqldump via {svc} (db={database})…")
-            logged_db = True
-        for binary in dump_bins:
-            key = (user, password, binary)
-            if key in tried:
-                continue
-            tried.add(key)
-            cmd = [
-                *_compose_exec_base(),
-                "-e", f"MYSQL_PWD={password}",
-                svc, binary,
-                "-u", user,
-                "--single-transaction",
-                "--quick",
-                "--routines",
-                "--triggers",
-                "--events",
-                "--hex-blob",
-                "--default-character-set=utf8mb4",
-                "--set-gtid-purged=OFF",
-                "--column-statistics=0",
-                database,
-            ]
-            try:
-                with dest.open("wb") as out:
-                    proc = subprocess.Popen(
-                        cmd,
-                        cwd=str(PASARGUARD_DIR),
-                        stdout=out,
-                        stderr=subprocess.PIPE,
-                    )
-                    _, err = proc.communicate(timeout=1800)
-            except FileNotFoundError:
-                continue
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                raise RuntimeError("mysqldump timed out")
-            if proc.returncode == 0 and _dump_artifact_ok(dest, sql=True):
-                _log(job, f"mysqldump ok ({binary} as {user})")
-                return
-            last_err = (err or b"").decode("utf-8", errors="replace")[-1500:]
-            # Retry without flags some servers reject
-            if "unknown variable" in last_err.lower() or "unknown option" in last_err.lower():
-                cmd2 = [
-                    *_compose_exec_base(),
-                    "-e", f"MYSQL_PWD={password}",
-                    svc, binary,
-                    "-u", user,
-                    "--single-transaction",
-                    "--routines",
-                    "--triggers",
-                    "--events",
-                    "--hex-blob",
-                    "--default-character-set=utf8mb4",
-                    database,
-                ]
-                with dest.open("wb") as out:
-                    proc = subprocess.Popen(
-                        cmd2,
-                        cwd=str(PASARGUARD_DIR),
-                        stdout=out,
-                        stderr=subprocess.PIPE,
-                    )
-                    _, err = proc.communicate(timeout=1800)
-                if proc.returncode == 0 and _dump_artifact_ok(dest, sql=True):
-                    _log(job, f"mysqldump ok ({binary} as {user}, reduced flags)")
-                    return
-                last_err = (err or b"").decode("utf-8", errors="replace")[-1500:]
-            if "executable file not found" in last_err.lower() or "no such file" in last_err.lower():
-                continue
-            if "access denied" in last_err.lower():
-                # Next password/user pair — do not stick to one password.
-                continue
-    raise RuntimeError(last_err or "mysqldump failed")
+        dst.close()
+        src.close()
 
 
 def _collect_extra_files(staging: Path, job: dict) -> None:
     """Copy panel assets into a restore-compatible layout.
 
-    Layout matches what ``pg_restore._restore_data_files`` expects:
-      .env, docker-compose.yml, certs/, templates/, xray_config.json,
-      and other /var/lib/pasarguard files under var/lib/pasarguard/.
+    Layout matches what ``panel_restore._restore_files`` expects:
+      .env, certs/, templates/,
+      and other /var/lib/rebecca files under var/lib/rebecca/.
     """
     skipped = job.setdefault("skipped_files", [])
-    if PASARGUARD_ENV.is_file():
-        shutil.copy2(PASARGUARD_ENV, staging / ".env")
-        _log(job, f"Included .env from {PASARGUARD_ENV}")
+    if REBECCA_ENV.is_file():
+        shutil.copy2(REBECCA_ENV, staging / ".env")
+        _log(job, f"Included .env from {REBECCA_ENV}")
     else:
-        raise RuntimeError(f"Missing PasarGuard .env at {PASARGUARD_ENV}")
-
-    compose_copied = False
-    for name in ("docker-compose.yml", "docker-compose.yaml", "compose.yml", "compose.yaml"):
-        p = PASARGUARD_DIR / name
-        if p.is_file():
-            shutil.copy2(p, staging / name)
-            _log(job, f"Included {name} from {PASARGUARD_DIR}")
-            compose_copied = True
-            break
-    if not compose_copied:
-        _log(job, "WARN: no docker-compose.yml found under /opt/pasarguard")
+        raise RuntimeError(f"Missing Rebecca .env at {REBECCA_ENV}")
 
     # Official data root used by restore
-    data_root = staging / "var" / "lib" / "pasarguard"
+    data_root = staging / "var" / "lib" / "rebecca"
     data_root.mkdir(parents=True, exist_ok=True)
 
-    certs = PASARGUARD_DATA / "certs"
+    certs = REBECCA_DATA / "certs"
     if certs.is_dir():
         _copy_tree_filtered(certs, staging / "certs", skipped=skipped)
         _copy_tree_filtered(certs, data_root / "certs", skipped=skipped)
         _log(job, f"Included certs/ from {certs}")
 
     # The panel's own certificate may live outside (certbot folder mounted in compose).
-    env = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
+    env = REBECCA_ENV.read_text(encoding="utf-8", errors="ignore")
     outside = [
         Path(p) for p in (read_env_var(env, "UVICORN_SSL_CERTFILE"), read_env_var(env, "UVICORN_SSL_KEYFILE"))
-        if p and not p.startswith("/var/lib/pasarguard/") and Path(p).is_file()
+        if p and not p.startswith("/var/lib/rebecca/") and Path(p).is_file()
     ]
     if len(outside) == 2:
         target = staging / "certs" / outside[0].parent.name
@@ -1242,24 +700,16 @@ def _collect_extra_files(staging: Path, job: dict) -> None:
             shutil.copy2(path, target / path.name)
         _log(job, f"Included the panel certificate from {outside[0].parent}")
 
-    templates = PASARGUARD_DATA / "templates"
+    templates = REBECCA_DATA / "templates"
     if templates.is_dir():
         _copy_tree_filtered(templates, staging / "templates", skipped=skipped)
         _copy_tree_filtered(templates, data_root / "templates", skipped=skipped)
         _log(job, f"Included templates/ from {templates}")
 
     # Skip live DB files / engine datadirs — dumps are produced separately
-    skip_files = {
-        "db.sqlite3", "db.sqlite3-wal", "db.sqlite3-shm",
-    }
-    skip_dirs = {
-        "mysql", "mariadb", "postgresql", "postgres", "timescaledb",
-        "pgdata", "pgbouncer",
-    }
-
-    if PASARGUARD_DATA.is_dir():
-        for child in PASARGUARD_DATA.iterdir():
-            if child.name in skip_files or child.name in skip_dirs:
+    if REBECCA_DATA.is_dir():
+        for child in REBECCA_DATA.iterdir():
+            if child.name in _NOT_COPIED or ".bak" in child.name:
                 continue
             if child.name in ("certs", "templates"):
                 continue  # already mirrored at zip root + data tree
@@ -1278,34 +728,28 @@ def _collect_extra_files(staging: Path, job: dict) -> None:
             elif child.is_dir():
                 try:
                     _copy_tree_filtered(child, data_root / child.name, skipped=skipped)
-                    _log(job, f"Included data/{child.name}/ from {PASARGUARD_DATA}")
+                    _log(job, f"Included data/{child.name}/ from {REBECCA_DATA}")
                 except OSError as exc:
                     skipped.append({"path": str(child), "reason": f"copy_failed:{exc.__class__.__name__}"})
                     _log(job, f"Skip data dir {child.name}: {exc}")
 
-    # Light extras from /opt/pasarguard (not the whole tree)
+    # Light extras from /opt/rebecca (not the whole tree)
     for name in ("xray_config.json", "config.json"):
-        p = PASARGUARD_DIR / name
+        p = REBECCA_DIR / name
         if p.is_file() and not (staging / name).exists():
             shutil.copy2(p, staging / name)
-            _log(job, f"Included {name} from {PASARGUARD_DIR}")
+            _log(job, f"Included {name} from {REBECCA_DIR}")
 
+    # r-redirect (old 3x-ui / Hiddify subscription links) — restored automatically.
     try:
-        server_extras.collect(staging, lambda m: _log(job, m), skipped)
-    except (OSError, tarfile.TarError) as exc:
-        skipped.append({"path": str(PASARGUARD_DIR.parent), "reason": f"copy_failed:{exc.__class__.__name__}"})
-        _log(job, f"Skip extra compose files or node: {exc}")
+        from app.services.redirect_ops import CONFIG_DIR, collect_r_redirect_for_backup
 
-    # pg-redirect (old 3x-ui / Hiddify subscription links) — restored automatically.
-    try:
-        from app.services.redirect_ops import CONFIG_DIR, collect_pg_redirect_for_backup
-
-        copied = collect_pg_redirect_for_backup(staging)
+        copied = collect_r_redirect_for_backup(staging)
         if copied:
-            _log(job, f"Included pg-redirect ({', '.join(copied)}) from {CONFIG_DIR}")
+            _log(job, f"Included r-redirect ({', '.join(copied)}) from {CONFIG_DIR}")
     except OSError as exc:
-        skipped.append({"path": "/etc/pg-redirect", "reason": f"copy_failed:{exc.__class__.__name__}"})
-        _log(job, f"Skip pg-redirect files: {exc}")
+        skipped.append({"path": "/etc/r-redirect", "reason": f"copy_failed:{exc.__class__.__name__}"})
+        _log(job, f"Skip r-redirect files: {exc}")
 
 
 def _write_zip(staging: Path, target: Path) -> None:
@@ -1318,39 +762,15 @@ def _write_zip(staging: Path, target: Path) -> None:
                 zf.write(path, arcname=str(path.relative_to(staging)))
 
 
-def _component_versions(db_type: str, dump_path: Path) -> dict[str, str]:
-    """What this backup came from: panel image, database server, extension, schema revision."""
-    found: dict[str, str] = {}
-    ok, image = _run(["docker", "compose", *compose_file_prefix(), "images", "--format", "json", "pasarguard"],
-                     cwd=str(PASARGUARD_DIR), timeout=30)
-    if ok:
-        try:
-            rows = json.loads(image[image.index("["):])
-            found["panel_image"] = f"{rows[0]['Repository']}:{rows[0]['Tag']}"
-            found["panel_image_id"] = str(rows[0]["ID"])[:19]
-        except (ValueError, LookupError, TypeError):
-            pass
-    if db_type == "sqlite":
-        try:
-            with _sqlite_connect_ro(dump_path, timeout=10) as db:
-                found["schema"] = db.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-        except (sqlite3.Error, TypeError):
-            pass
+def _component_versions(database: rebecca_ops.Database, dump_path: Path) -> dict[str, str]:
+    """What this backup came from: panel, database server, schema version."""
+    found = {"panel": rebecca_ops.version()}
+    if database.sqlite:
+        found["schema"] = str(db_copy.schema_version(dump_path) or "")
         found["database"] = f"sqlite {sqlite3.sqlite_version}"
-        return found
-    from app.services.sql_dump_counts import dump_versions
-
-    found |= dump_versions(dump_path)
-    if db_type == "timescaledb":  # the dump does not say it, and a restore needs the same version
-        for user, password, database in _pg_count_credentials(db_type):
-            ok, out = _run([*_compose_exec_base(), "-e", f"PGPASSWORD={password}", resolve_db_service(db_type) or db_type,
-                            "psql", "-U", user, "-d", database, "-tAc",
-                            "SELECT extversion FROM pg_extension WHERE extname='timescaledb'"],
-                           cwd=str(PASARGUARD_DIR), timeout=30)
-            if ok and out.strip():
-                found["timescaledb"] = out.strip().splitlines()[-1]
-                break
-    return found
+    else:
+        found |= dump_versions(dump_path)
+    return {k: v for k, v in found.items() if v}
 
 
 def _reject_if_panel_busy(*, trigger: str) -> dict | None:
@@ -1552,10 +972,10 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
     staging: Path | None = None
     partial: Path | None = None
     try:
-        if not is_pasarguard_installed():
-            raise RuntimeError("PasarGuard is not installed on this server")
-        if not PASARGUARD_ENV.is_file():
-            raise RuntimeError("PasarGuard .env not found")
+        if not rebecca_ops.installed():
+            raise RuntimeError("Rebecca is not installed on this server")
+        if not REBECCA_ENV.is_file():
+            raise RuntimeError("Rebecca .env not found")
 
         _set_progress(job, 5, "Checking free disk space…")
         disk_info = assert_enough_disk_for_backup()
@@ -1566,24 +986,21 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
             f"required≈{int(disk_info['required_bytes']) // (1024 * 1024)} MiB",
         )
 
-        _set_progress(job, 8, "Reading PasarGuard environment…")
-        env_text = PASARGUARD_ENV.read_text(encoding="utf-8", errors="ignore")
-        db_type = get_pasarguard_db_type() or detect_db_type_from_env(env_text, prefer_compose=True) or "sqlite"
+        _set_progress(job, 8, "Reading Rebecca environment…")
+        env_text = REBECCA_ENV.read_text(encoding="utf-8", errors="ignore")
+        database = rebecca_ops.database_of(env_text)
+        db_type = database.engine
         _set_progress(job, 14, f"Detected database: {db_type}")
 
-        staging = Path(tempfile.mkdtemp(prefix="pg-backup-", dir=str(WORK_DIR)))
+        staging = Path(tempfile.mkdtemp(prefix="r-backup-", dir=str(WORK_DIR)))
         _set_progress(job, 22, "Collecting panel files…")
         _collect_extra_files(staging, job)
 
         _set_progress(job, 35, f"Dumping {db_type} database…")
-        if db_type == "sqlite":
-            _dump_sqlite(staging / "db.sqlite3", job, env_text=env_text)
-        elif db_type in ("postgresql", "timescaledb"):
-            _dump_postgres(db_type, staging / "db_backup.sql", job)
-        elif db_type in ("mysql", "mariadb"):
-            _dump_mysql(db_type, staging / "db_backup.sql", job)
+        if database.sqlite:
+            _dump_sqlite(Path(database.path), staging / "db.sqlite3", job)
         else:
-            raise RuntimeError(f"Unsupported database type: {db_type}")
+            rebecca_ops.dump_mysql(database, staging / "db_backup.sql")
 
         # Verify dump artifact before zipping
         if db_type == "sqlite":
@@ -1605,7 +1022,7 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
 
         stats = live_panel_stats()
         counts = stats.get("counts") or {}
-        # Prefer live docker COUNTs; fall back to full-file dump scan for UI specs.
+        # Prefer live COUNTs; fall back to full-file dump scan for UI specs.
         dump_meta = None
         if db_type == "sqlite":
             dump_counts = _sqlite_counts(dump_path)
@@ -1628,7 +1045,7 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
             _set_progress(job, 62, "Panel counts unavailable (live query + dump estimate both empty)")
 
         # Refuse only when the dump is *confirmed* empty vs a live panel with users.
-        # Never treat "users DDL early / data late" (Timescale) as empty.
+        # Never treat "users DDL early / data late" as empty.
         live_users = (stats.get("counts") or {}).get("users")
         sqlite_n = dump_counts.get("users") if db_type == "sqlite" else None
         refuse_msg = assert_dump_compatible_with_live_users(
@@ -1641,18 +1058,7 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
         if refuse_msg:
             raise RuntimeError(refuse_msg)
 
-        version = read_env_var(env_text, "APP_VERSION") or None
-
-        # Stamp engine into bundled .env so restore analyze is unambiguous
-        env_out = staging / ".env"
-        if env_out.is_file() and db_type:
-            try:
-                text = env_out.read_text(encoding="utf-8", errors="ignore")
-                if "PASARGUARD_DB_ENGINE=" not in text:
-                    text = text.rstrip() + f"\nPASARGUARD_DB_ENGINE={db_type}\n"
-                    env_out.write_text(text, encoding="utf-8")
-            except Exception:
-                pass
+        version = rebecca_ops.version() or None
 
         warnings: list[str] = []
         skipped_files = list(job.get("skipped_files") or [])
@@ -1664,26 +1070,26 @@ def _create_backup_into(job_id: str, *, trigger: str) -> dict:
             _log(job, "WARN: database dump end marker not found — verify this backup before relying on it")
 
         manifest = {
-            "format": "pgclockmg-full-bundle",
+            "format": "rclockmg-full-bundle",
             "format_version": 2,
             "created_at": _utc_now(),
             "trigger": trigger,
             "hostname": os.uname().nodename if hasattr(os, "uname") else "",
-            "pasarguard_version": version,
+            "rebecca_version": version,
             "db_type": db_type,
-            "versions": _component_versions(db_type, dump_path),
+            "versions": _component_versions(database, dump_path),
             "dump_sha256": _sha256_file(dump_path),
             "counts": {k: counts.get(k) for k in STAT_TABLES},
             **({"warnings": warnings, "skipped_files": skipped_files[:50]} if warnings else {}),
             "files": sorted(str(p.relative_to(staging)) for p in staging.rglob("*") if p.is_file()),
         }
-        (staging / "pgclockmg-manifest.json").write_text(
+        (staging / "rclockmg-manifest.json").write_text(
             json.dumps(manifest, indent=2, ensure_ascii=False) + "\n",
             encoding="utf-8",
         )
 
         BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        filename = f"pgclockmg-{_stamp()}.zip"
+        filename = f"rclockmg-{_stamp()}.zip"
         out_path = BACKUP_DIR / filename
         _set_progress(job, 72, f"Writing zip {filename}…")
         # A half-written archive must never appear in the list: the final name comes last.

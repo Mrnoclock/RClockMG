@@ -41,9 +41,14 @@ INSTALLS: dict[str, Install] = {
         compose_dirs=("/etc/opt/marzneshin", "/opt/marzneshin"), data_dir="/var/lib/marzneshin",
         sqlite=("/var/lib/marzneshin/db.sqlite3",),
     ),
-    "rebecca": Install(
-        compose_dirs=("/opt/rebecca",), data_dir="/var/lib/rebecca",
-        sqlite=("/var/lib/rebecca/db.sqlite3",), units=("rebecca",),
+    "pasarguard": Install(
+        compose_dirs=("/opt/pasarguard",), data_dir="/var/lib/pasarguard",
+        sqlite=("/var/lib/pasarguard/db.sqlite3",),
+        services=("timescaledb", "postgresql", "postgres", "mysql", "mariadb"),
+    ),
+    "marzban": Install(
+        compose_dirs=("/opt/marzban",), data_dir="/var/lib/marzban",
+        sqlite=("/var/lib/marzban/db.sqlite3",), units=("marzban",),
     ),
     "hiddify": Install(data_dir=str(HIDDIFY_DIR), units=(
         "hiddify-panel", "hiddify-panel-background-tasks", "hiddify-nginx", "hiddify-haproxy", "hiddify-xray",

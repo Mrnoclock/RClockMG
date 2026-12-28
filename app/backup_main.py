@@ -1,4 +1,4 @@
-"""PGClockMG Backup Panel — separate FastAPI app (own port + password)."""
+"""RClockMG Backup Panel — separate FastAPI app (own port + password)."""
 
 from __future__ import annotations
 
@@ -45,9 +45,10 @@ from app.services.backup_telegram import (
     start_telegram_send_async,
     start_telegram_test_async,
 )
-from app.services.prerequisites import get_system_status, is_pasarguard_installed
+from app.services.prerequisites import get_system_status
+from app.services.rebecca_ops import installed
 
-APP_VERSION = "6.0.1"
+APP_VERSION = "6.0.0"
 
 
 def _dashboard_update_info() -> dict:
@@ -90,7 +91,7 @@ async def _lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="PGClockMG Backup",
+    title="RClockMG Backup",
     version=APP_VERSION,
     lifespan=_lifespan,
     docs_url=None,
@@ -214,7 +215,7 @@ async def require_backup_session(request: Request, call_next):
 def _login_redirect_hint() -> str:
     return """<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="0;url=/login">
-<title>PGClockMG Backup</title></head>
+<title>RClockMG Backup</title></head>
 <body style="background:#09090b;color:#fafafa;font-family:system-ui;display:flex;align-items:center;justify-content:center;min-height:100vh">
 Redirecting to login…
 </body></html>"""
@@ -314,7 +315,7 @@ async def logout():
 @app.get("/api/dashboard")
 async def dashboard():
     from app.config import BACKUP_PORT
-    from app.services.pg_access import get_panel_access_info
+    from app.services.panel_access import get_panel_access_info
     from app.services.backup_engine import (
         _merge_counts,
         resolve_backup_manifest,
@@ -351,13 +352,11 @@ async def dashboard():
 
     return {
         "version": APP_VERSION,
-        "pasarguard_installed": is_pasarguard_installed(),
+        "rebecca_installed": installed(),
         "ports": {"wizard": installed_wizard_port(), "backup": BACKUP_PORT},
         "system": {
-            "pasarguard": system.get("pasarguard"),
-            "pasarguard_db": system.get("pasarguard_db"),
-            "pasarguard_env": system.get("pasarguard_env"),
-            "docker": system.get("docker"),
+            "rebecca": system.get("rebecca"),
+            "rebecca_db": system.get("rebecca_db"),
             "root": system.get("root"),
             "resources": resources,
         },
@@ -365,17 +364,14 @@ async def dashboard():
             "url": access.get("login_url") or access.get("panel_url") or access.get("public_url"),
             "login_url": access.get("login_url") or access.get("panel_url"),
             "public_url": access.get("public_url"),
-            "public_http_url": access.get("public_http_url"),
             "localhost_url": access.get("localhost_url"),
             "ssl": access.get("ssl"),
             "port": access.get("port"),
-            # Panel UI path is DASHBOARD_PATH (not UVICORN_ROOT_PATH, which is often empty → "/").
             "dashboard_path": access.get("dashboard_path") or "/dashboard/",
-            "root_path": access.get("root_path") or "/",
             "host": access.get("host"),
             "domain": access.get("domain"),
             "ip": access.get("ip"),
-            "db_type": access.get("db_type") or system.get("pasarguard_db"),
+            "db_type": access.get("db_type") or system.get("rebecca_db"),
         },
         "update": _dashboard_update_info(),
         "last_backup": last,

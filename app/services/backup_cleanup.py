@@ -1,4 +1,4 @@
-"""Shrink a PasarGuard backup archive before it is restored.
+"""Shrink a Rebecca backup archive before it is restored.
 
 Contract: this module never mutates its input. It reads one backup zip and
 writes a new one, so the original upload always stays available as a fallback.
@@ -7,8 +7,7 @@ an ordinary upload and re-analyzed from scratch.
 
 Scope is deliberately narrow. Only whole-table data removal is supported, and
 only for traffic/usage history tables that the panel refills on its own. Those
-tables routinely hold well over 90% of a backup's bytes and are what makes the
-``use bigint for id`` alembic step run for hours on large panels. Row-level
+tables routinely hold well over 90% of a backup's bytes. Row-level
 predicates on a SQL dump would mean parsing SQL, which is where silent data
 corruption comes from, so it is out of scope here.
 
@@ -33,8 +32,6 @@ from app.services.archive_guard import safe_extract as _guarded_zip_extract
 
 # Tables whose contents are traffic/usage history. Removing them costs the panel
 # nothing it cannot rebuild: usage is re-accumulated from live node traffic.
-# Every name here is asserted absent from copy_core's critical-table sets, so a
-# cleaned archive still passes the post-restore verification unchanged.
 
 
 @dataclass(frozen=True)
@@ -49,7 +46,7 @@ class CleanupRule:
 CLEANUP_RULES: tuple[CleanupRule, ...] = (
     CleanupRule(
         id="node_traffic_history",
-        tables=("node_user_usages", "node_usages", "node_usage_reset_logs"),
+        tables=("node_user_usages", "node_usages", "node_usage_user_queue", "node_usage_receipts"),
         default_enabled=True,
         label={
             "en": "Node traffic history",
@@ -64,7 +61,7 @@ CLEANUP_RULES: tuple[CleanupRule, ...] = (
     ),
     CleanupRule(
         id="usage_logs",
-        tables=("user_usage_logs", "admin_usage_logs", "node_stats"),
+        tables=("user_usage_logs", "admin_usage_logs", "admin_created_traffic_logs"),
         default_enabled=True,
         label={
             "en": "Usage log tables",
@@ -72,39 +69,20 @@ CLEANUP_RULES: tuple[CleanupRule, ...] = (
             "ru": "Таблицы журналов использования",
         },
         description={
-            "en": "Historical usage log rows, including legacy tables the panel no longer reads.",
-            "fa": "ردیف‌های لاگ مصرف قدیمی، شامل جدول‌های به‌جامانده که پنل دیگر نمی‌خواندشان.",
-            "ru": "Старые записи журналов использования, включая устаревшие таблицы, которые панель больше не читает.",
+            "en": "Usage at past resets, for users and admins. Current usage stays.",
+            "fa": "مصرف ثبت‌شده در ریست‌های گذشتهٔ کاربران و ادمین‌ها. مصرف فعلی می‌ماند.",
+            "ru": "Расход на момент прошлых сбросов. Текущий расход остаётся.",
         },
     ),
     CleanupRule(
-        id="subscription_update_log",
-        tables=("user_subscription_updates",),
-        default_enabled=True,
-        label={
-            "en": "Subscription fetch log",
-            "fa": "لاگ دریافت اشتراک",
-            "ru": "Журнал обновлений подписки",
-        },
-        description={
-            "en": "One row per subscription link fetch. Purely a log — subscription links keep working.",
-            "fa": "برای هر بار باز شدن لینک اشتراک یک ردیف. صرفاً لاگ است — لینک‌های اشتراک سالم می‌مانند.",
-            "ru": "Строка на каждое обращение к ссылке подписки. Только журнал — ссылки продолжают работать.",
-        },
-    ),
-    CleanupRule(
-        id="notification_reminders",
-        tables=("notification_reminders", "admin_notification_reminders"),
+        id="notifications",
+        tables=("notifications", "notification_recipients", "recent_actions"),
         default_enabled=False,
-        label={
-            "en": "Pending notification reminders",
-            "fa": "یادآورهای اعلان در انتظار",
-            "ru": "Ожидающие напоминания",
-        },
+        label={"en": "Old notifications and action log", "fa": "اعلان‌های قدیمی و لاگ کارها", "ru": "Старые уведомления и журнал действий"},
         description={
-            "en": "Tracks which expiry/quota warnings were already sent. Clearing it may resend a warning users already received.",
-            "fa": "نگه می‌دارد کدام هشدار انقضا/سهمیه قبلاً فرستاده شده. با پاک کردنش ممکن است هشداری دوباره برای کاربر ارسال شود.",
-            "ru": "Хранит, какие предупреждения уже отправлены. После очистки они могут прийти повторно.",
+            "en": "Messages the panel already showed and the list of recent actions of admins.",
+            "fa": "پیام‌هایی که پنل قبلاً نشان داده و فهرست کارهای اخیر ادمین‌ها.",
+            "ru": "Уже показанные сообщения и список последних действий админов.",
         },
     ),
 )
@@ -116,7 +94,7 @@ CLEANABLE_TABLES: frozenset[str] = frozenset(t for r in CLEANUP_RULES for t in r
 
 def cleanup_enabled() -> bool:
     """Kill switch, so the feature can be turned off without a release."""
-    return os.environ.get("PG_CLEANUP_ENABLED", "1").strip().lower() not in (
+    return os.environ.get("R_CLEANUP_ENABLED", "1").strip().lower() not in (
         "0",
         "false",
         "no",
@@ -343,19 +321,16 @@ def filter_sql_stream(src, dst, tables: set[str]) -> FilterStats:
 
 def _sql_files(root: Path) -> list[Path]:
     """Dump files in a backup, official or third-party layouts."""
-    from app.services.pg_restore import _backup_dump_files
+    from app.services.panel_restore import backup_dumps
 
-    return _backup_dump_files(root)
+    return backup_dumps(root)
 
 
 def _sqlite_files(root: Path) -> list[Path]:
-    from app.services.pg_restore import resolve_backup_sqlite
+    from app.services.panel_restore import resolve_backup_sqlite
 
-    found = resolve_backup_sqlite(root, env_db="sqlite")
-    if found and found.is_file():
-        return [found]
-    nested = sorted(p for p in root.rglob("db.sqlite3") if p.is_file())
-    return nested
+    found = resolve_backup_sqlite(root)
+    return [found] if found else []
 
 
 # --------------------------------------------------------------------------
@@ -423,7 +398,7 @@ def _safe_extract(zf: zipfile.ZipFile, dest: Path, *, allow_large: bool = True) 
 
 def _find_backup_root(extracted: Path) -> Path:
     """Same root resolution the restore analyzer uses."""
-    from app.services.pg_restore import _find_backup_root as _restore_root
+    from app.services.panel_restore import backup_root as _restore_root
 
     return _restore_root(extracted)
 
@@ -500,7 +475,7 @@ def analyze_cleanup(zip_path: str | Path) -> dict:
         return {"available": False, "reason": "disabled", "rules": [], "default_rule_ids": []}
 
     all_ids = [r.id for r in CLEANUP_RULES]
-    tmp = Path(tempfile.mkdtemp(prefix="pg-cleanup-analyze-", dir=str(WORK_DIR)))
+    tmp = Path(tempfile.mkdtemp(prefix="r-cleanup-analyze-", dir=str(WORK_DIR)))
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             _safe_extract(zf, tmp)
@@ -525,10 +500,7 @@ def _analysis_signature(analysis: dict) -> dict:
         "backup_db": analysis.get("backup_db"),
         "layout": analysis.get("layout"),
         "has_env": analysis.get("has_env"),
-        "timescaledb_versions": list(analysis.get("timescaledb_versions") or []),
-        "timescaledb_chunk_catalog": analysis.get("timescaledb_chunk_catalog"),
-        # table_counts only tracks copy_core.VERIFY_TABLES, and no rule may target
-        # those, so a cleanup that changed any of these did something unintended.
+        # No rule may target these tables, so a cleanup that changed one did something unintended.
         "table_counts": dict(analysis.get("table_counts") or {}),
     }
 
@@ -539,11 +511,11 @@ def verify_cleaned_archive(original_zip: Path, cleaned_zip: Path) -> tuple[bool,
     The output is validated by the same code the restore itself trusts, so a
     cleanup that changed anything load-bearing is caught here and discarded.
     """
-    from app.services.pg_restore import analyze_pasarguard_backup
+    from app.services.panel_restore import analyze_rebecca_backup
 
     try:
-        before = _analysis_signature(analyze_pasarguard_backup(path=original_zip))
-        after = _analysis_signature(analyze_pasarguard_backup(path=cleaned_zip))
+        before = _analysis_signature(analyze_rebecca_backup(path=original_zip))
+        after = _analysis_signature(analyze_rebecca_backup(path=cleaned_zip))
     except Exception as e:
         return False, f"cleaned archive could not be analyzed: {e}"
 
@@ -646,7 +618,7 @@ def apply_cleanup(
     tables = resolve_tables(rule_ids)
     applied = [r.id for r in CLEANUP_RULES if r.id in set(rule_ids or ())]
 
-    tmp = Path(tempfile.mkdtemp(prefix="pg-cleanup-apply-", dir=str(WORK_DIR)))
+    tmp = Path(tempfile.mkdtemp(prefix="r-cleanup-apply-", dir=str(WORK_DIR)))
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
             _safe_extract(zf, tmp)

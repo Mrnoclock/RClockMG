@@ -1,4 +1,4 @@
-"""S-UI → PasarGuard. sing-box inbounds are rewritten as xray inbounds."""
+"""S-UI → Rebecca. sing-box inbounds are rewritten as xray inbounds."""
 
 from __future__ import annotations
 
@@ -194,7 +194,7 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
             ss_password=(config.get("shadowsocks") or {}).get("password") if any(
                 r["type"] == "shadowsocks" for r in rows) else None,
             ss_method=next((as_json(r["options"], {}).get("method") for r in rows if r["type"] == "shadowsocks"), None),
-            hysteria=(config.get("hysteria2") or {}).get("password"), flow=flow, used=used, limit=limit,
+            hysteria=(config.get("hysteria2") or {}).get("password"), used=used, limit=limit,
             # The panel switches a client off when quota or time runs out.
             status="on_hold" if waiting else "active" if enabled or by_quota or ended else "disabled",
             reset=reset, expire=None if waiting else expiry, hold_seconds=days * 86400,
@@ -204,8 +204,8 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
     if vision and raw_tls:
         out.set_flow(raw_tls)
     for n, a in enumerate(src.rows("users", "id")):
-        out.admin(a["username"], a["password"], owner=n == 0)
+        out.admin(a["username"], a["password"], role="full_access" if n == 0 else "standard")
     return {
         "users": total, "suffixes": {},
-        "query_formats": {"format": {"json": "sing_box", "clash": "clash_meta"}},
+        "query_formats": {"format": {"json": "sing-box", "clash": "clash-meta"}},
     }

@@ -1,4 +1,4 @@
-"""Install the daily job that takes renewed certificates over (tools/pg_redirect/renew.py)."""
+"""Install the daily job that takes renewed certificates over (tools/r_redirect/renew.py)."""
 
 from __future__ import annotations
 
@@ -7,21 +7,20 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from app.config import PASARGUARD_DATA, PASARGUARD_DIR
+from app.config import REBECCA_DATA
+from app.services import rebecca_ops
 
-UNIT = "pgclock-certs"
-SCRIPT = Path("/opt/pgclock-certs/renew.py")
+UNIT = "rclock-certs"
+SCRIPT = Path("/opt/rclock-certs/renew.py")
 UNITS = Path("/etc/systemd/system")
 
 
 def _command() -> str:
-    from app.services.pasarguard_ops import compose_file_prefix, panel_compose_service
     from app.services.redirect_ops import CONFIG_DIR, SERVICE_NAME
 
-    files = compose_file_prefix() or ["-f", str(PASARGUARD_DIR / "docker-compose.yml")]
-    panel = " ".join(["docker", "compose", *files, "restart", panel_compose_service()])
+    panel = " ".join(rebecca_ops.restart_command())
     return (
-        f"/usr/bin/python3 {SCRIPT} --config {CONFIG_DIR}/config.json --certs {PASARGUARD_DATA}/certs "
+        f"/usr/bin/python3 {SCRIPT} --config {CONFIG_DIR}/config.json --certs {REBECCA_DATA}/certs "
         f'--restart-redirect "systemctl try-restart {SERVICE_NAME}" --restart-panel "{panel}"'
     )
 
@@ -29,8 +28,8 @@ def _command() -> str:
 def units(command: str) -> dict[str, str]:
     return {
         f"{UNIT}.service": (
-            "[Unit]\nDescription=PGClockMG: use renewed certificates for the panel and old links\n"
-            f"After=network.target docker.service\n\n[Service]\nType=oneshot\nExecStart={command}\n"
+            "[Unit]\nDescription=RClockMG: use renewed certificates for the panel and old links\n"
+            f"After=network.target\n\n[Service]\nType=oneshot\nExecStart={command}\n"
         ),
         f"{UNIT}.timer": (
             f"[Unit]\nDescription=Daily run of {UNIT}\n\n[Timer]\nOnCalendar=daily\nRandomizedDelaySec=1h\n"
@@ -41,10 +40,10 @@ def units(command: str) -> dict[str, str]:
 
 def ensure(log: Callable[[str], None]) -> bool:
     """Set up the timer and run the job once. Never raises: nothing else depends on it."""
-    from app.services.redirect_ops import CONFIG_DIR, bundled_pg_redirect_src
+    from app.services.redirect_ops import CONFIG_DIR, bundled_r_redirect_src
 
-    source = bundled_pg_redirect_src()
-    wanted = (PASARGUARD_DATA / "certs").is_dir() or Path(CONFIG_DIR, "config.json").is_file()
+    source = bundled_r_redirect_src()
+    wanted = (REBECCA_DATA / "certs").is_dir() or Path(CONFIG_DIR, "config.json").is_file()
     if not source or not wanted or not shutil.which("systemctl") or not Path("/run/systemd/system").is_dir():
         return False
     try:
@@ -60,5 +59,5 @@ def ensure(log: Callable[[str], None]) -> bool:
     except Exception as exc:  # noqa: BLE001 - a finished job must not fail over this
         log(f"Certificate renewal job was not set up: {exc}")
         return False
-    log("Renewed certificates are taken over once a day (pgclock-certs.timer)")
+    log("Renewed certificates are taken over once a day (rclock-certs.timer)")
     return True

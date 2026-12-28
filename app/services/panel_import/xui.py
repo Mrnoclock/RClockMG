@@ -1,4 +1,4 @@
-"""3x-ui and x-ui → PasarGuard, without the external converter.
+"""3x-ui and x-ui → Rebecca, without the external converter.
 
 Reads both layouts: clients inside ``inbounds.settings`` and the newer ``clients`` +
 ``client_inbounds`` tables. Inbounds keep their complete stream settings (TLS, REALITY,
@@ -182,13 +182,13 @@ def listen(src: SourceDb, env: dict) -> dict:
     s = settings_of(src)
     tls = bool(s.get("subCertFile") and s.get("subKeyFile"))
     typed = {}
-    for name, client in (("Json", "xray"), ("Clash", "clash_meta")):
+    for name, client in (("Json", "v2ray-json"), ("Clash", "clash-meta")):
         path = (s.get(f"sub{name}Path") or "").strip("/")
         if path or s.get(f"sub{name}Enable", "").lower() == "true":
             typed[path or name.lower()] = client
     main = (s.get("subPath") or "/sub/").strip("/") or "sub"
     public = {
-        client: s.get(name) or "" for client, name in (("", "subURI"), ("xray", "subJsonURI"), ("clash_meta", "subClashURI"))
+        client: s.get(name) or "" for client, name in (("", "subURI"), ("v2ray-json", "subJsonURI"), ("clash-meta", "subClashURI"))
     }
     return {
         **served_links(_int(s.get("subPort")) or 2096, tls, main, public, typed),
@@ -269,7 +269,7 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
     vision: set[str] = set()
     admin = None
     for a in src.rows("users", "id"):
-        made = out.admin(a["username"], a["password"], owner=admin is None)
+        made = out.admin(a["username"], a["password"], role="full_access" if admin is None else "standard")
         admin = admin or made
     for email, c in clients.items():
         ids = tuple(sorted(n for n in c["inbounds"] if n in tag_of))
@@ -309,21 +309,17 @@ def convert(src: SourceDb, out: Landing, files: dict) -> dict:
         hold = -expiry // 1000 if expiry < 0 else 0
         paths, typed = link_paths(served, c["sub"]) if c["sub"] else ([], {})
         ss = next((as_json(i["settings"], {}) for i in inbounds if i["id"] in ids and i["protocol"] == "shadowsocks"), {})
-        if str((ss or {}).get("method") or "").startswith("2022"):
-            out.note("ss2022_password_changes", email)
         out.user(
             email, [group_of[ids]], uid=creds.get("vless") or creds.get("vmess"), vmess_id=creds.get("vmess"),
             trojan=creds.get("trojan") or creds.get("shadowsocks"), ss_password=creds.get("shadowsocks"),
             hysteria=creds.get(HYSTERIA),
-            ss_method=(ss or {}).get("method"), flow=c["flow"], used=used, limit=limit,
+            ss_method=(ss or {}).get("method"), used=used, limit=limit,
             status="on_hold" if hold and enabled else "active" if enabled or spent else "disabled",
             expire=expiry / 1000 if expiry > 0 else None, hold_seconds=hold, reset=reset, last_reset=last_reset,
-            admin_id=admin, note=c["note"], hwid_limit=c["hwid"] or None, old_paths=paths, typed_paths=typed,
+            admin_id=admin, ip_limit=max(0, c["ip"]), note=c["note"], hwid_limit=c["hwid"] or None, old_paths=paths, typed_paths=typed,
             created_at=c["created"] / 1000 if c["created"] else None,
-            online_at=sql_time(_int(t.get("last_online")) / 1000),
+            online_at=_int(t.get("last_online")) / 1000,
         )
-        if c["ip"]:
-            out.note("ip_limit_dropped", email)
     if vision:
         out.set_flow(vision)
     return {"users": len(clients), "suffixes": {}}

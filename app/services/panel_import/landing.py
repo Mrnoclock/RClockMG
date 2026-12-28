@@ -1,4 +1,4 @@
-"""Write a PasarGuard database (SQLite, current schema) from another panel's data."""
+"""Write a Rebecca database (SQLite, schema of the installed panel) from another panel's data."""
 
 from __future__ import annotations
 
@@ -18,14 +18,12 @@ from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlsplit
 
-from app.services.native_migration.legacy_settings import (
-    DEFAULT_SS_METHOD, SS_METHODS, final_mask, inbound_masks,
-)
-from app.services.native_migration.schema_upgrade import settle_ss_methods
+from app.services.panel_import.client_masks import final_mask, inbound_masks
 
-PROTOCOLS = ("vmess", "vless", "trojan", "shadowsocks")
-HYSTERIA = "hysteria"  # version 2; newer PasarGuard versions have it
-SS_MIN_PASSWORD = 22  # shorter ones make the panel answer 500 on /sub
+PROTOCOLS = ("vmess", "vless", "trojan", "shadowsocks", "hysteria")
+HYSTERIA = "hysteria"  # version 2
+DEFAULT_SS_METHOD = "chacha20-ietf-poly1305"
+NAME_MAX = 32  # user and admin names
 VISION = "xtls-rprx-vision"
 _FINGERPRINTS = {
     "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random",
@@ -88,18 +86,22 @@ def link_paths(served: dict, name: str) -> tuple[list[str], dict[str, str]]:
 def set_vision_flow(config: dict) -> None:
     """Offer XTLS Vision on every VLESS inbound that can carry it (raw TCP with TLS/REALITY)."""
     for inbound in config.get("inbounds") or []:
-        stream = inbound.get("streamSettings") or {}
-        if (
-            inbound.get("protocol") == "vless"
-            and stream.get("network", "tcp") in ("tcp", "raw")
-            and stream.get("security") in ("tls", "reality")
-            and (stream.get("tcpSettings") or stream.get("rawSettings") or {}).get("header", {}).get("type", "none") == "none"
-        ):
+        if can_vision(inbound):
             inbound.setdefault("settings", {}).setdefault("flow", VISION)
 
 
+def can_vision(inbound: dict) -> bool:
+    stream = inbound.get("streamSettings") or {}
+    raw = stream.get("tcpSettings") or stream.get("rawSettings") or {}
+    return (
+        inbound.get("protocol") == "vless" and stream.get("network", "tcp") in ("tcp", "raw")
+        and stream.get("security") in ("tls", "reality")
+        and (raw.get("header") or {}).get("type", "none") == "none"
+    )
+
+
 def sql_time(value: Any) -> str | None:
-    """Unix seconds, ISO text or datetime → the text form SQLAlchemy stores (UTC)."""
+    """Unix seconds, ISO text or datetime → the text form Rebecca stores (UTC)."""
     if value in (None, "", 0, "0"):
         return None
     if isinstance(value, (int, float)):
@@ -118,7 +120,12 @@ def sql_time(value: Any) -> str | None:
         return None
     if value.tzinfo is not None:
         value = value.astimezone(dt.timezone.utc).replace(tzinfo=None)
-    return value.strftime("%Y-%m-%d %H:%M:%S.%f")
+    return value.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def epoch(value: Any) -> int | None:
+    text = sql_time(value)
+    return int(dt.datetime.fromisoformat(text).replace(tzinfo=dt.timezone.utc).timestamp()) if text else None
 
 
 def valid_uuid(value: Any) -> str | None:
@@ -130,16 +137,23 @@ def valid_uuid(value: Any) -> str | None:
 
 def derived(seed: str, purpose: str) -> bytes:
     """Stable bytes for a credential the source does not have, so a re-run repeats them."""
-    return hashlib.sha256(f"pgclock:{purpose}:{seed}".encode()).digest()
+    return hashlib.sha256(f"rclock:{purpose}:{seed}".encode()).digest()
+
+
+def _signature(data: str, secret: str) -> str:
+    digest = hmac.new(secret.encode(), data.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
 def subscription_token(user_id: int, secret: str) -> str:
-    """The panel's own v3 subscription token."""
-    def b64(raw: bytes) -> str:
-        return base64.b64encode(raw, altchars=b"-_").decode().rstrip("=")
+    """A signed subscription token that Rebecca accepts."""
+    data = base64.urlsafe_b64encode(f"v3,{int(user_id)},{int(time.time()) + 1}".encode()).decode().rstrip("=")
+    return f"{data}.{_signature(data, secret)}"
 
-    data = b64(f"v3,{int(user_id)},{int(time.time()) + 1}".encode())
-    return f"{data}.{b64(hmac.new(secret.encode(), data.encode(), hashlib.sha256).digest())}"
+
+def token_is_valid(token: str, secret: str) -> bool:
+    data, _, signature = token.partition(".")
+    return hmac.compare_digest(_signature(data, secret).encode(), signature.encode())
 
 
 _LATIN = {
@@ -151,9 +165,9 @@ _LATIN = {
 
 
 def panel_username(name: str) -> str:
-    """PasarGuard puts the name in a header of the subscription and answers with an error
-    when that is not possible (Persian, Cyrillic, emoji). Such names are written in Latin."""
-    if name.isascii():
+    """Rebecca takes Latin letters, digits and ``-_@.``. Other names (Persian, Cyrillic, emoji)
+    are written in Latin."""
+    if re.fullmatch(r"[A-Za-z0-9@._-]+", name):
         return name
     out = "".join(_LATIN.get(c, _LATIN.get(c.lower(), c)) for c in unicodedata.normalize("NFKC", name))
     out = "".join(str(unicodedata.digit(c, "")) or c for c in out)
@@ -163,53 +177,80 @@ def panel_username(name: str) -> str:
     return out if len(out) >= 3 else f"user_{out}".rstrip("_")
 
 
+# Everything else in the installed panel belongs to the users, services and hosts that are replaced.
+_KEPT_TABLES = {
+    "goose_db_version", "admins", "admin_api_keys", "admin_sessions", "admin_usage_logs", "admin_push_subscriptions",
+    "auth_secrets", "nodes", "settings", "panel_settings", "subscription_settings", "subscription_domains",
+    "telegram_settings", "default_certificates", "web_push_config", "mcp_settings", "mcp_memories", "mcp_tokens",
+    "warp_accounts", "nordvpn_settings", "outbound_subscriptions", "panel_defaults", "master_usage",
+    "node_control_transports", "node_revoked_control_identities", "pending_node_certificates", "notification_rules",
+    "haproxy_configs", "haproxy_targets", "haproxy_templates",
+}
+
+
 class Landing:
     """One open target database plus everything worth telling the operator."""
 
-    def __init__(
-        self, path: Path, *, merge: bool = False, server_ip: str = "", features: dict | None = None,
-    ):
-        """``merge`` keeps the users and inbounds that are already in the database.
-
-        ``features`` is what the installed panel version supports (panel_upgrade.py).
-        """
+    def __init__(self, path: Path, *, merge: bool = False, server_ip: str = ""):
+        """``merge`` keeps the users and inbounds that are already in the database."""
         self.server_ip = server_ip or "{SERVER_IP}"
-        self.features = features or {}
         self.path = Path(path)
         self.db = sqlite3.connect(str(self.path))
         self.db.row_factory = sqlite3.Row
         self.now = sql_time(time.time())
         self._columns: dict[str, set[str]] = {}
-        self._names: dict[str, set[str]] = {"users": set(), "admins": set(), "groups": set(), "cores": set()}
+        self._names: dict[str, set[str]] = {k: set() for k in ("users", "admins", "services", "nodes")}
         self._masks: dict[str, dict] = {}
+        self._keys: set[str] = set()
+        self._services: dict[int, dict] = {}  # id → name and inbound tags
+        self._joined: dict[frozenset[int], int] = {}
+        self._admins: dict[int, set[int] | None] = {}  # admins made here → their services, None for all
+        self._has_config = False
         self.tags: dict[str, int] = {}
-        self.protocols = (*PROTOCOLS, HYSTERIA) if self.features.get("hysteria") else PROTOCOLS
+        self.protocols = PROTOCOLS
         self.links: list[dict] = []
+        self.renamed: dict[str, int] = {}  # former name → id
         self.notes: Counter[str] = Counter()
         self.samples: dict[str, list[str]] = {}
-        # A new panel comes with a sample core; its inbounds would sit next to ours.
         self.merge = merge
         if merge:
             self.tags = {r["tag"]: r["id"] for r in self.db.execute("SELECT id, tag FROM inbounds")}
-            self._names["users"] = {r[0].casefold() for r in self.db.execute("SELECT username FROM users")}
-            self._names["groups"] = {r[0].casefold() for r in self.db.execute("SELECT name FROM groups")}
+            self._names["users"] = {r[0].casefold() for r in self.db.execute("SELECT username FROM users WHERE username IS NOT NULL")}
+            self._names["services"] = {r[0].casefold() for r in self.db.execute("SELECT name FROM services")}
+            self._keys = {r[0] for r in self.db.execute("SELECT credential_key FROM users WHERE credential_key IS NOT NULL")}
         else:
-            for table in ("inbounds_groups_association", "hosts", "inbounds", "core_configs"):
-                self.db.execute(f"DELETE FROM {table}")
+            for (table,) in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
+                if table not in _KEPT_TABLES and not table.startswith("sqlite_"):
+                    self.db.execute(f'DELETE FROM "{table}"')
+            # Nodes that are already here run the imported configuration.
+            self.db.execute("UPDATE nodes SET xray_config_mode='default', xray_config=NULL")
+        self._names["nodes"] = {str(r[0]).casefold() for r in self.db.execute("SELECT name FROM nodes")}
         self._kept_admins = {
-            r["username"].casefold(): r["id"] for r in self.db.execute("SELECT id, username FROM admins")
+            str(r["username"]).casefold(): r["id"]
+            for r in self.db.execute("SELECT id, username FROM admins WHERE status != 'deleted'")
         }
         self._names["admins"].update(self._kept_admins)
 
     def finish(self) -> None:
-        """Existing nodes run the first imported core that has work to do."""
-        if self.merge:
-            self.db.commit()
-            return
-        for row in self.db.execute("SELECT id, config FROM core_configs ORDER BY id").fetchall():
-            if json.loads(row["config"])["inbounds"]:
-                self.db.execute("UPDATE nodes SET core_config_id=?", (row["id"],))
-                break
+        """Connect services with hosts and admins, and queue the new configuration for the nodes."""
+        served: set[str] = set()
+        for service_id, service in self._services.items():
+            for n, host in enumerate(self.db.execute("SELECT id, inbound_tag, is_disabled FROM hosts ORDER BY id").fetchall()):
+                if host["inbound_tag"] in service["tags"]:
+                    self.insert("service_hosts", service_id=service_id, host_id=host["id"], sort=n, created_at=self.now)
+                    if not host["is_disabled"]:
+                        served.add(host["inbound_tag"])
+        for tag in sorted({t for s in self._services.values() for t in s["tags"]} - served):
+            self.note("inbound_without_host", tag)
+        for admin_id, services in self._admins.items():
+            for service_id in self._services if services is None else services:
+                self.insert("service_admins", admin_id=admin_id, service_id=service_id, created_at=self.now, updated_at=self.now)
+        if not self.merge:
+            for node in self.db.execute("SELECT id FROM nodes WHERE status NOT IN ('disabled', 'deleted')").fetchall():
+                self.insert(
+                    "node_operations", operation_type="sync_config", node_id=node["id"], payload={"node_id": node["id"]},
+                    status="pending", attempts=0, idempotency_key=os.urandom(16).hex(), created_at=self.now, updated_at=self.now,
+                )
         self.db.commit()
 
     def close(self) -> None:
@@ -256,20 +297,57 @@ class Landing:
     def by_uuid(self) -> dict[str, dict]:
         """Users already here, by VLESS id."""
         found = {}
-        for row in self.db.execute("SELECT id, username, proxy_settings FROM users"):
-            uid = ((as_json(row["proxy_settings"], {}) or {}).get("vless") or {}).get("id")
-            if uid:
-                found[str(uid)] = {"id": row["id"], "username": row["username"]}
+        own = {
+            r["user_id"]: (as_json(r["settings"], {}) or {}).get("id")
+            for r in self.db.execute("SELECT user_id, settings FROM user_credentials WHERE type='vless'")
+        }
+        for row in self.db.execute("SELECT id, username, credential_key FROM users WHERE status != 'deleted'"):
+            if uid := valid_uuid(own.get(row["id"]) or row["credential_key"]):
+                found[uid] = {"id": row["id"], "username": row["username"]}
         return found
 
     # ── configuration ────────────────────────────────────────────────
 
-    def core(self, name: str, config: dict) -> tuple[int, dict[str, str]]:
-        """Store an xray config. Returns its id and old tag → stored tag."""
+    def core(self, name: str, config: dict, *, keep_tags: bool = False) -> tuple[int, dict[str, str]]:
+        """Store an xray config. Returns its node id (0 for the panel's own) and old tag → stored tag.
+
+        Rebecca has one main configuration; any other lives on a node. Further ones therefore get
+        a switched-off node of their own, which the operator connects to a real server.
+        ``keep_tags``: the same tag in two configurations means the same inbound.
+        """
+        renamed = self._clean(config := dict(config), keep_tags)
+        self._register(config)
+        if not self._has_config:
+            self._has_config = True
+            self.insert("xray_config", id=1, data=config, created_at=self.now, updated_at=self.now)
+            return 0, renamed
+        self.note("core_on_node", name)
+        return self.node(name, "", config=config, status="disabled", note="RClockMG: install rebecca-node and set the address"), renamed
+
+    def extra_config(self, config: dict) -> dict:
+        """A configuration for nodes that exist, with its inbounds registered. Tags stay."""
+        self._clean(config := dict(config), True)
+        self._register(config)
+        return config
+
+    def _register(self, config: dict) -> None:
+        for inbound in config["inbounds"]:
+            if inbound.get("protocol") in self.protocols and inbound["tag"] not in self.tags:
+                self.tags[inbound["tag"]] = self.insert("inbounds", tag=inbound["tag"])
+        self._masks.update(inbound_masks([config]))
+
+    def node(self, name: Any, address: str, *, config: dict | None = None, **extra: Any) -> int:
+        return self.insert("nodes", **{
+            "name": self.unique("nodes", name, 200, "node"), "address": str(address)[:256], "port": 62050, "api_port": 62051,
+            "status": "disabled", "last_status_change": self.now, "created_at": self.now,
+            "xray_config_mode": "custom" if config else "default", "xray_config": config, **extra,
+        })
+
+    def _clean(self, config: dict, keep_tags: bool) -> dict[str, str]:
         renamed: dict[str, str] = {}
         inbounds = [x for x in config.get("inbounds") or [] if isinstance(x, dict) and not _is_api(x)]
-        # The node adds its own API and statistics.
-        config = {k: v for k, v in config.items() if k not in ("api", "stats", "policy")}
+        for key in ("api", "stats", "policy"):  # Rebecca adds its own
+            config.pop(key, None)
         # Neither Xray nor the panel accepts Hysteria without TLS, and one bad inbound stops the core.
         for bad in [x for x in inbounds if x.get("protocol") == HYSTERIA
                     and (x.get("streamSettings") or {}).get("security") != "tls"]:
@@ -282,20 +360,22 @@ class Landing:
                 r for r in routing.get("rules") or []
                 if isinstance(r, dict) and str(r.get("outboundTag")).lower() not in ("api", "api_outbound")
             ]}
-        config.setdefault("outbounds", [{"protocol": "freedom", "tag": "DIRECT"}])
+        if not config.get("outbounds"):
+            config["outbounds"] = [{"protocol": "freedom", "tag": "DIRECT"}]
         for n, inbound in enumerate(inbounds, 1):
             old = str(inbound.get("tag") or f"{inbound.get('protocol', 'inbound')}-{inbound.get('port', n)}")
-            tag, k = old.replace(",", "-").replace("<=>", "-")[:250], 1
-            while tag in self.tags or tag in renamed.values():
+            base = old.replace(",", "-").replace("<=>", "-")[:250]
+            tag, k = base, 1
+            while tag in renamed.values() or (tag in self.tags and not keep_tags):
                 k += 1
-                tag = f"{old[:245]}_{k}"
+                tag = f"{base[:245]}_{k}"
             renamed[old], inbound["tag"] = tag, tag
             reality = (inbound.get("streamSettings") or {}).get("realitySettings")
             if isinstance(reality, dict) and not reality.get("privateKey"):
                 reality["privateKey"] = _x25519_private_key()
-            settings = inbound.get("settings")
-            if not isinstance(settings, dict):
-                settings = inbound["settings"] = {}
+            if not isinstance(inbound.get("settings"), dict):
+                inbound["settings"] = {}
+            settings = inbound["settings"]
             if inbound.get("protocol") in self.protocols:
                 settings["clients"] = []
                 if inbound["protocol"] == "vless" and settings.get("decryption", "none") == "none":
@@ -303,90 +383,97 @@ class Landing:
                     settings.pop("encryption", None)
         if any(old != new for old, new in renamed.items()):
             for rule in (config.get("routing") or {}).get("rules") or []:
-                if isinstance(rule, dict) and isinstance(rule.get("inboundTag"), list):
+                if isinstance(rule.get("inboundTag"), list):
                     rule["inboundTag"] = [renamed.get(t, t) for t in rule["inboundTag"]]
-        core_id = self.insert(
-            "core_configs", created_at=self.now, config=config, type="xray", sort_order=0,
-            name=self.unique("cores", name, 256, "imported"),
-            exclude_inbound_tags="", fallbacks_inbound_tags="",
-        )
-        self._masks.update(inbound_masks([config]))
-        for inbound in inbounds:
-            if inbound.get("protocol") in self.protocols:
-                self.tags[inbound["tag"]] = self.insert("inbounds", tag=inbound["tag"])
-        return core_id, renamed
+        return renamed
+
+    def configs(self) -> list[tuple[str, int, dict]]:
+        """(table, row id, configuration) of every xray config in this database."""
+        return stored_configs(self.db)
 
     def set_flow(self, tags: Iterable[str], flow: str = VISION) -> None:
-        """The panel keeps the vless flow per inbound, not per user."""
+        """Rebecca keeps the VLESS flow with the inbound, not with the user."""
         wanted = set(tags)
-        for row in self.db.execute("SELECT id, config FROM core_configs").fetchall():
-            config = json.loads(row["config"])
-            hits = [x for x in config["inbounds"] if x["tag"] in wanted and x["protocol"] == "vless"]
+        for table, row_id, config in self.configs():
+            hits = [x for x in config["inbounds"] if x["tag"] in wanted and can_vision(x)]
             for inbound in hits:
                 inbound["settings"]["flow"] = flow
             if hits:
-                self.db.execute(
-                    "UPDATE core_configs SET config=? WHERE id=?",
-                    (json.dumps(config, ensure_ascii=False), row["id"]),
-                )
-
-    def settle_ss_methods(self) -> None:
-        """For panels where each user had a Shadowsocks method, when PasarGuard has one per inbound."""
-        if self.features.get("ss_method_on_inbound"):
-            for name in settle_ss_methods(self.db):
-                self.note("ss_method_changed", name)
+                store_config(self.db, table, row_id, config)
 
     def host(self, tag: str, remark: Any, address: Any, port: Any = None, **extra: Any) -> int | None:
         if tag not in self.tags:
             return None
-        # PasarGuard itself would write 127.0.0.1 for the placeholder.
-        addresses = (",".join(_split(address)) or "{SERVER_IP}").replace("{SERVER_IP}", self.server_ip)[:256]
-        noise, mask = extra.get("noise_settings"), None
-        if "noise_settings" not in self.columns("hosts"):
-            mask, lost = final_mask(extra.get("fragment_settings"), noise, inbound=self._masks.get(tag))
-            if lost:
-                self.note("host_mask_dropped", remark or tag)
+        addresses = [a.replace("{SERVER_IP}", self.server_ip) for a in _split(address)] or [self.server_ip]
+        names, hosts = _split(extra.get("sni")), _split(extra.get("host"))
+        own = extra.get("finalmask")
+        mask, lost = final_mask(extra.get("fragment_settings"), extra.get("noise_settings"), own, self._masks.get(tag))
+        if lost:
+            self.note("host_mask_dropped", remark or tag)
+        if (mask or own) and not extra.get("is_disabled"):
+            self.note("host_mask_client_formats", remark or tag)
         security = str(extra.get("security") or "inbound_default").lower()
+        if security == "none":
+            # Rebecca reads "none" as "like the inbound".
+            self.note("host_security_none", remark or tag)
         fingerprint = str(extra.get("fingerprint") or "none").lower()
-        alpn = ",".join(a for a in _split(extra.get("alpn")) if a in ("h2", "h3", "http/1.1"))
-        row = {
-            "remark": str(remark or tag)[:256], "address": addresses,
-            "port": _port(port), "inbound_tag": tag,
-            "sni": ",".join(_split(extra.get("sni")))[:1000],
-            "host": ",".join(_split(extra.get("host")))[:1000],
-            "path": str(extra["path"])[:256] if extra.get("path") else None,
-            "security": security if security in ("tls", "none") else "inbound_default",
-            "alpn": alpn if len(alpn) <= 14 else "h2,http/1.1",
-            "fingerprint": fingerprint if fingerprint in _FINGERPRINTS else "none",
-            "allowinsecure": 1 if extra.get("allowinsecure") else None,
-            "is_disabled": int(bool(extra.get("is_disabled"))),
-            "random_user_agent": int(bool(extra.get("random_user_agent"))),
-            "use_sni_as_host": int(bool(extra.get("use_sni_as_host"))),
-            "priority": self.db.execute("SELECT count(*)+1 FROM hosts").fetchone()[0],
-            "status": "", "fragment_settings": extra.get("fragment_settings"),
-            "noise_settings": noise, "final_mask_settings": mask,
-            "pinned_peer_cert_sha256": extra.get("pinned_peer_cert_sha256") or None,
-        }
-        return self.insert("hosts", **row)
+        return self.insert(
+            "hosts", remark=str(remark or tag)[:256], inbound_tag=tag, port=_port(port),
+            address=addresses[0][:256], address_options=addresses if len(addresses) > 1 else None,
+            sni=names[0][:1000] if names else None, sni_options=names if len(names) > 1 else None,
+            host=hosts[0][:1000] if hosts else None, host_options=hosts if len(hosts) > 1 else None,
+            path=str(extra["path"])[:256] if extra.get("path") else None,
+            security=security if security in ("tls", "reality") else "inbound_default",
+            alpn=",".join(a for a in _split(extra.get("alpn")) if a in ("h2", "h3", "http/1.1")) or "none",
+            fingerprint=fingerprint if fingerprint in _FINGERPRINTS else "none",
+            allowinsecure=1 if extra.get("allowinsecure") else None,
+            is_disabled=int(bool(extra.get("is_disabled"))), mux_enable=int(bool(extra.get("mux_enable"))),
+            random_user_agent=int(bool(extra.get("random_user_agent"))),
+            use_sni_as_host=int(bool(extra.get("use_sni_as_host"))), finalmask=mask or own or None,
+            pinned_peer_cert_sha256=extra.get("pinned_peer_cert_sha256") or None,
+            verify_peer_cert_by_name=",".join(_split(extra.get("verify_peer_cert_by_name"))) or None,
+            client_settings=extra.get("client_settings") or None,
+        )
 
-    def group(self, name: Any, tags: Iterable[str], *, disabled: bool = False) -> int:
-        if self.merge:  # a second run uses the group of the first
-            row = self.db.execute("SELECT id FROM groups WHERE name=?", (str(name),)).fetchone()
+    def group(self, name: Any, tags: Iterable[str]) -> int:
+        """A set of inbounds users can have. In Rebecca that is a service."""
+        tags = {t for t in tags if t in self.tags}
+        if self.merge:  # a second run uses the service of the first
+            row = self.db.execute("SELECT id FROM services WHERE name=?", (str(name),)).fetchone()
             if row:
                 return int(row["id"])
-        gid = self.insert(
-            "groups", name=self.unique("groups", name, 64, "group"), is_disabled=int(disabled),
-        )
-        for tag in sorted({t for t in tags if t in self.tags}):
-            self.insert("inbounds_groups_association", inbound_id=self.tags[tag], group_id=gid)
-        return gid
+        name = self.unique("services", name, 128, "service")
+        service_id = self.insert("services", name=name, created_at=self.now, updated_at=self.now)
+        self._services[service_id] = {"name": name, "tags": tags}
+        return service_id
+
+    def service_tags(self, service_id: int) -> set[str]:
+        return self._services[service_id]["tags"]
+
+    def _one_service(self, groups: Iterable[int]) -> int | None:
+        """A Rebecca user has one service: several groups become one that holds all their inbounds."""
+        ids = frozenset(groups)
+        if len(ids) < 2:
+            return next(iter(ids), None)
+        if ids not in self._joined:
+            parts = [self._services[i] for i in sorted(ids)]
+            tags = set().union(*(p["tags"] for p in parts))
+            same = next((i for i in sorted(ids) if self._services[i]["tags"] == tags), None)
+            self._joined[ids] = same or self.group(" + ".join(p["name"] for p in parts), tags)
+            if not same:
+                self.note("groups_joined", " + ".join(p["name"] for p in parts))
+        return self._joined[ids]
 
     # ── people ───────────────────────────────────────────────────────
 
-    def admin(self, username: Any, hashed_password: Any, *, owner: bool = False, **extra: Any) -> int | None:
+    def admin(
+        self, username: Any, hashed_password: Any, *, role: str = "standard", services: Iterable[int] | None = None,
+        **extra: Any,
+    ) -> int | None:
         """Only bcrypt hashes work here; anything else cannot log in and is skipped.
 
         An admin of the same name in the installed panel is kept as it is.
+        ``services``: the only ones this admin may use; None for every one.
         """
         kept = self._kept_admins.get(str(username or "").strip().casefold())
         if kept:
@@ -395,81 +482,78 @@ class Landing:
         if not re.match(r"^\$2[abxy]\$\d\d\$.{53}$", str(hashed_password or "")):
             self.note("admin_password_unusable", username)
             return None
-        roles = {bool(r["is_owner"]): r["id"] for r in self.db.execute(
-            "SELECT id, is_owner FROM admin_roles ORDER BY id DESC")}
-        has_owner = self.db.execute(
-            "SELECT 1 FROM admins a JOIN admin_roles r ON r.id=a.role_id WHERE r.is_owner"
-        ).fetchone()
-        operator = self.db.execute("SELECT id FROM admin_roles WHERE name='operator'").fetchone()
-        second = self.db.execute("SELECT id FROM admin_roles WHERE name='administrator'").fetchone()
-        if owner:
-            role = roles.get(True, 1) if not has_owner else (second["id"] if second else roles.get(False, 1))
-        else:
-            role = operator["id"] if operator else roles.get(False, 1)
-        return self.insert(
-            "admins", username=self.unique("admins", username, 34, "admin"),
-            hashed_password=str(hashed_password), role_id=role,
-            **{"created_at": self.now, "used_traffic": 0, "status": "active", **extra},
-        )
+        admin_id = self.insert("admins", **{
+            "username": self.unique("admins", username, NAME_MAX, "admin"), "hashed_password": str(hashed_password),
+            "role": role, "permissions": {}, "created_at": self.now, "status": "active", **extra,
+        })
+        if role == "standard":
+            self._admins[admin_id] = None if services is None else set(services)
+        return admin_id
 
     def user(
         self, username: Any, groups: Iterable[int], *, uid: Any = None, trojan: Any = None,
-        ss_password: Any = None, ss_method: Any = None, hysteria: Any = None, vmess_id: Any = None, flow: str = "",
+        ss_password: Any = None, ss_method: Any = None, hysteria: Any = None, vmess_id: Any = None, masque: Any = None,
         status: str = "active", used: Any = 0, limit: Any = None, reset: str = "no_reset",
-        expire: Any = None, hold_seconds: Any = None, lifetime: Any = None, last_reset: Any = None,
+        expire: Any = None, hold_seconds: Any = None, on_hold_timeout: Any = None, lifetime: Any = None,
+        last_reset: Any = None, online_at: Any = None, sub_revoked_at: Any = None,
         old_paths: Iterable[str] = (), typed_paths: dict[str, str] | None = None, **extra: Any,
     ) -> int:
         """Create a user. ``old_paths`` are the subscription paths it had before and
         ``typed_paths`` those that always answered in one client's format."""
         asked = str(username or "").strip()
-        name = self.unique("users", panel_username(asked), 128, "user")
+        name = self.unique("users", panel_username(asked), NAME_MAX, "user")
         if asked and name != asked:
             self.note("renamed_user", f"{asked} → {name}")
             extra["note"] = " – ".join(x for x in (asked, str(extra.get("note") or "")) if x)
-        vless = valid_uuid(uid) or str(uuid.UUID(bytes=derived(name, "uuid")[:16], version=4))
-        password = str(trojan or "") or derived(name, "trojan").hex()[:32]
-        ss = str(ss_password or "") or password
-        if len(ss) < SS_MIN_PASSWORD:
-            if ss_password:
-                self.note("ss_password_extended", name)
-            ss = (ss + derived(ss, "ss").hex())[:32]
-        method = str(ss_method or "").lower()
-        proxy = {
-            "vmess": {"id": valid_uuid(vmess_id) or vless},
-            "vless": {"id": vless, "flow": flow if flow == VISION else ""},
-            "trojan": {"password": password[:128]},
-            "shadowsocks": {
-                "password": ss[:128],
-                "method": method if method in SS_METHODS else DEFAULT_SS_METHOD,
-            },
-        }
-        if self.features.get("hysteria"):
-            proxy["hysteria"] = {"auth": str(hysteria or "") or derived(vless, "hysteria").hex()[:32]}
-        if self.features.get("mtproto"):
-            proxy["mtproto"] = {"secret": derived(vless, "mtproto").hex()[:32]}
+        vless = valid_uuid(uid) or str(uuid.UUID(bytes=derived(asked or name, "uuid")[:16], version=4))
+        # The key opens the new form of the links and stands for every credential not listed below.
+        key: str | None = vless.replace("-", "")
+        if key in self._keys:
+            key = os.urandom(16).hex()
+        self._keys.add(key)
+        own: dict[str, dict] = {}
+        if key != vless.replace("-", ""):
+            own["vless"] = {"id": vless}
+        if (vmess := valid_uuid(vmess_id) or vless).replace("-", "") != key:
+            own["vmess"] = {"id": vmess}
+        if trojan:
+            own["trojan"] = {"password": str(trojan)}
+        if ss_password or trojan:
+            own["shadowsocks"] = {"password": str(ss_password or trojan), "method": str(ss_method or "").lower() or DEFAULT_SS_METHOD}
+        if hysteria:
+            own["hysteria"] = {"auth": str(hysteria)}
+        if masque:
+            own["masque"] = {"password": str(masque)}
+        if _int(extra.pop("hwid_limit", 0)) > 0:
+            self.note("hwid_limit_dropped", name)
         used, limit = max(0, _int(used)), max(0, _int(limit)) or None
-        expire_at = sql_time(expire)
-        hold = _int(hold_seconds)
+        expire_at, hold = epoch(expire), _int(hold_seconds)
         if status == "on_hold" and hold <= 0:
             status = "active"
         if status == "active":
             if limit and used >= limit:
                 status = "limited"
-            elif expire_at and expire_at <= self.now:
+            elif expire_at and expire_at <= time.time():
                 status = "expired"
         user_id = self.insert("users", **{
-            "username": name, "status": status, "used_traffic": used, "data_limit": limit,
+            "username": name, "credential_key": key, "subscription_token": "", "status": status, "used_traffic": used,
+            "data_limit": limit,
             "data_limit_reset_strategy": reset if reset in ("day", "week", "month", "year") else "no_reset",
             "expire": None if status == "on_hold" else expire_at,
             "on_hold_expire_duration": hold if status == "on_hold" else None,
-            "proxy_settings": proxy, "last_status_change": self.now,
+            "on_hold_timeout": sql_time(on_hold_timeout) if status == "on_hold" else None,
+            "service_id": self._one_service(groups), "last_status_change": self.now, "sub_revoked_at": sql_time(sub_revoked_at),
             **extra,
             "created_at": sql_time(extra.get("created_at")) or self.now,
             "note": str(extra["note"])[:500] if extra.get("note") else None,
         })
-        for gid in dict.fromkeys(groups):
-            self.insert("users_groups_association", user_id=user_id, groups_id=gid)
-        # The panel counts the next periodic reset from the newest of these rows.
+        for kind, settings in own.items():
+            self.insert("user_credentials", user_id=user_id, type=kind, settings=settings)
+        if asked and name != asked:
+            self.renamed[asked] = user_id
+        if sql_time(online_at):
+            self.insert("user_presence", user_id=user_id, online_at=sql_time(online_at))
+        # Rebecca counts the next periodic reset from the newest of these rows.
         if _int(lifetime) > used or (last_reset and reset != "no_reset"):
             self.insert(
                 "user_usage_logs", user_id=user_id, used_traffic_at_reset=max(0, _int(lifetime) - used),
@@ -480,25 +564,50 @@ class Landing:
             self.links.append({"id": user_id, "username": name, "paths": paths, "typed": typed_paths or {}})
         return user_id
 
+    def history(self, src: Any, users: set[int], nodes: dict[int, int]) -> None:
+        """Usage history of a panel of Marzban's family; user ids are the same here, node ids may not be."""
+        # Traffic the old panel carried itself has no node; Rebecca shows it as the master's.
+        for hour, user, node, used in src.hourly("node_user_usages", ("user_id", "node_id"), ("used_traffic",)):
+            if user in users and used:
+                self.insert("node_user_usages", created_at=hour, user_id=user, node_id=nodes.get(node), used_traffic=used)
+        for hour, node, up, down in src.hourly("node_usages", ("node_id",), ("uplink", "downlink")):
+            self.insert("node_usages", created_at=hour, node_id=nodes.get(node), uplink=up or 0, downlink=down or 0)
+        for r in src.rows("user_usage_logs", "id"):
+            if r.get("user_id") in users:
+                self.insert("user_usage_logs", user_id=r["user_id"], used_traffic_at_reset=_int(r.get("used_traffic_at_reset")),
+                            reset_at=sql_time(r.get("reset_at")) or self.now)
+
     # ── result ───────────────────────────────────────────────────────
 
     def counts(self) -> dict[str, int]:
         return {
             t: self.db.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
-            for t in ("users", "admins", "groups", "inbounds", "hosts", "core_configs", "nodes")
+            for t in ("users", "admins", "services", "inbounds", "hosts", "nodes")
         }
+
+    def subscription(self, **values: Any) -> None:
+        """Change Rebecca's subscription settings; a fresh panel has no row yet."""
+        if not self.db.execute("SELECT 1 FROM subscription_settings").fetchone():
+            self.insert("subscription_settings", id=1, created_at=self.now, updated_at=self.now)
+        for column, value in values.items():
+            if value not in (None, ""):
+                self.db.execute(f"UPDATE subscription_settings SET {column}=?", (value,))
+
+    def sub_path(self) -> str:
+        row = self.db.execute("SELECT subscription_path FROM subscription_settings ORDER BY id LIMIT 1").fetchone()
+        return (str(row[0]).strip("/") if row and row[0] else "") or "sub"
 
     def link_mapping(
         self, client_suffixes: dict[str, str] | None = None, query_formats: dict[str, dict] | None = None,
-        *, sub_path: str = "sub", tokens: dict | None = None, passthrough: Iterable[str] = (),
+        *, tokens: dict | None = None, passthrough: Iterable[str] = (),
     ) -> dict:
-        """Old subscription path → new one, in the form pg-redirect reads.
+        """Old subscription path → new one, in the form r-redirect reads.
 
-        ``sub_path`` is where the installed panel serves subscriptions. ``tokens`` are links
-        only the old panel's key can check (see SignedIds in pg_redirect), and below the
-        ``passthrough`` paths are links PasarGuard understands itself.
+        ``tokens`` are links whose signature Rebecca does not check itself (see OldTokens in
+        r_redirect), and below the ``passthrough`` paths are links Rebecca understands.
         """
-        secret = self.db.execute("SELECT secret_key FROM jwt LIMIT 1").fetchone()[0]
+        sub_path = self.sub_path()
+        secret = self.db.execute("SELECT subscription_secret_key FROM auth_secrets ORDER BY id LIMIT 1").fetchone()[0]
 
         def new(user_id: int) -> str:
             return f"/{sub_path}/{subscription_token(user_id, secret)}"
@@ -518,14 +627,23 @@ class Landing:
                 "new_subscription_url": new(link["id"]),
             }
         out = {"client_suffixes": client_suffixes or {}, "query_formats": query_formats or {}, "mappings": mappings}
-        if tokens and tokens.get("users"):
-            out["signed_ids"] = [{
-                "prefix": tokens["prefix"], "secret": tokens["secret"],
-                "users": {str(old): [revision, new(user_id)] for old, (revision, user_id) in tokens["users"].items()},
-            }]
+        if tokens:
+            some = [i for i, in self.db.execute("SELECT id FROM users WHERE status='active' ORDER BY id LIMIT 12")]
+            out["old_tokens"] = [{**tokens, "to": sub_path, "names": self.renamed, "samples": some}]
         if passthrough:
             out["passthrough"] = [{"from": p, "to": sub_path} for p in dict.fromkeys(passthrough) if p]
         return out
+
+
+def stored_configs(db: sqlite3.Connection) -> list[tuple[str, int, dict]]:
+    rows = [("xray_config", i, raw) for i, raw in db.execute("SELECT id, data FROM xray_config ORDER BY id")]
+    rows += [("nodes", i, raw) for i, raw in db.execute("SELECT id, xray_config FROM nodes WHERE xray_config IS NOT NULL ORDER BY id")]
+    return [(table, i, json.loads(raw)) for table, i, raw in rows]
+
+
+def store_config(db: sqlite3.Connection, table: str, row_id: int, config: dict) -> None:
+    column = "data" if table == "xray_config" else "xray_config"
+    db.execute(f"UPDATE {table} SET {column}=? WHERE id=?", (json.dumps(config, ensure_ascii=False), row_id))
 
 
 def _int(value: Any) -> int:
@@ -536,7 +654,7 @@ def _int(value: Any) -> int:
 
 
 def _is_api(inbound: dict) -> bool:
-    return str(inbound.get("tag") or "").lower() in ("api", "api_inbound") and inbound.get("protocol") not in (*PROTOCOLS, HYSTERIA)
+    return str(inbound.get("tag") or "").lower() in ("api", "api_inbound") and inbound.get("protocol") not in PROTOCOLS
 
 
 def _x25519_private_key() -> str:

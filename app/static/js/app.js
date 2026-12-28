@@ -1,4 +1,4 @@
-/* PG-Migrator Wizard */
+/* RClockMG Wizard */
 
 function _safeStorageGet(key, fallback) {
   try {
@@ -14,7 +14,7 @@ function _safeStorageSet(key, value) {
 }
 
 const state = {
-  lang: _safeStorageGet('pg-migrator-lang', 'fa') || 'fa',
+  lang: _safeStorageGet('r-migrator-lang', 'fa') || 'fa',
   currentStep: 0,
   panels: [],
   subscriptionLabels: {},
@@ -31,16 +31,7 @@ const state = {
   serverIp: '',
   detected: {},
   prereqData: null,
-  sourceEnvSummary: null,
-  pasarguardEnvSummary: null,
   systemCheck: null,
-  sourcePasswordCandidates: [],
-  targetPasswordCandidates: [],
-  sourcePwdConfirmed: {},
-  targetPwdConfirmed: {},
-  sourcePwdValues: {},
-  targetPwdValues: {},
-  pwdHydrateGen: { source: 0, target: 0 },
   uploadLimits: null,
   allowLargeUploadOverride: false,
 };
@@ -50,377 +41,6 @@ function panelLatinName(panel) {
   return panel?.name?.en || panel?.id || '';
 }
 
-
-function dbNeedsPassword(db) {
-  return ['mysql', 'mariadb', 'postgresql', 'timescaledb'].includes(db);
-}
-
-function defaultDbPort(db) {
-  if (db === 'mysql' || db === 'mariadb') return '3306';
-  if (db === 'postgresql' || db === 'timescaledb') return '6432';
-  return '';
-}
-
-function togglePassword(inputId, btn) {
-  const el = document.getElementById(inputId);
-  if (!el) return;
-  const show = el.type === 'password';
-  el.type = show ? 'text' : 'password';
-  if (typeof icon === 'function') {
-    btn.innerHTML = show ? icon('eyeOff') : icon('eye');
-  } else {
-    btn.textContent = show ? 'hide' : 'show';
-  }
-}
-
-function getSourceEnvSummary() {
-  const analysis = state.bundleStatus?.analysis || state.uploadInfo?.analysis;
-  // Uploaded backup env wins. Never fall back to live Marzban/PasarGuard when
-  // an upload analysis exists (target Timescale must not become "source").
-  if (analysis) return analysis.env_summary || null;
-  return state.systemCheck?.marzban_env || null;
-}
-
-/** Marzban migrate source engines only — never PasarGuard target engines. */
-const MARZBAN_SOURCE_DBS = ['sqlite', 'mysql', 'mariadb'];
-
-function clampMarzbanSourceDb(db, analysis) {
-  if (db && MARZBAN_SOURCE_DBS.includes(db)) return db;
-  // timescaledb/postgresql here is almost always live PasarGuard contamination
-  if (analysis?.paths?.sqlite || (analysis?.categories?.database_sqlite || 0) > 0) {
-    if (!(analysis?.paths?.sql || (analysis?.categories?.database_sql || 0) > 0)) {
-      return 'sqlite';
-    }
-  }
-  if (analysis?.paths?.sql || (analysis?.categories?.database_sql || 0) > 0) {
-    return 'mysql';
-  }
-  if (analysis?.paths?.sqlite || (analysis?.categories?.database_sqlite || 0) > 0) {
-    return 'sqlite';
-  }
-  return null;
-}
-
-function defaultTargetDbUser(db) {
-  if (db === 'mysql' || db === 'mariadb') return 'root';
-  if (db === 'postgresql' || db === 'timescaledb') return 'postgres';
-  return 'pasarguard';
-}
-
-function readDbCredentials(role) {
-  const p = role === 'source' ? 'source' : 'target';
-  const migrationPwd = getMigrationPassword(role);
-  if (p === 'target') {
-    const db = getDetectedTargetDb();
-    const env = state.systemCheck?.pasarguard_env || state.pasarguardEnvSummary;
-    const portRaw = env?.db_port || document.getElementById('targetDbPort')?.value?.trim();
-    const port = portRaw ? parseInt(portRaw, 10) : null;
-    return {
-      target_db_user: env?.db_user || defaultTargetDbUser(db),
-      target_db_name: env?.db_name || 'pasarguard',
-      target_db_host: env?.db_host || '127.0.0.1',
-      target_db_port: Number.isFinite(port) ? port : null,
-      target_db_password: migrationPwd,
-    };
-  }
-  const db = state.sourceDb;
-  const env = getSourceEnvSummary();
-  const portRaw = document.getElementById('sourceDbPort')?.value?.trim() || env?.db_port;
-  const port = portRaw ? parseInt(portRaw, 10) : null;
-  const user = document.getElementById('sourceDbUser')?.value?.trim()
-    || env?.db_user
-    || (db === 'mysql' || db === 'mariadb' ? 'root' : null);
-  const name = document.getElementById('sourceDbName')?.value?.trim()
-    || env?.db_name
-    || (db === 'mysql' || db === 'mariadb' ? 'marzban' : null);
-  return {
-    source_db_user: user,
-    source_db_name: name,
-    source_db_host: document.getElementById('sourceDbHost')?.value?.trim() || env?.db_host || '127.0.0.1',
-    source_db_port: Number.isFinite(port) ? port : null,
-    source_db_password: migrationPwd,
-  };
-}
-
-function pwdValuesMap(role) {
-  return role === 'source' ? state.sourcePwdValues : state.targetPwdValues;
-}
-
-function pwdConfirmedMap(role) {
-  return role === 'source' ? state.sourcePwdConfirmed : state.targetPwdConfirmed;
-}
-
-function getPasswordRows(role) {
-  const db = role === 'source' ? state.sourceDb : getDetectedTargetDb();
-  // SQLite (and unknown/empty) never need password rows — ignore stale candidates.
-  if (!dbNeedsPassword(db)) return [];
-  let rows = role === 'source' ? state.sourcePasswordCandidates : state.targetPasswordCandidates;
-  if (!rows?.length) {
-    const key = db === 'mysql' || db === 'mariadb'
-      ? 'MYSQL_ROOT_PASSWORD'
-      : db === 'postgresql' || db === 'timescaledb'
-        ? 'POSTGRES_PASSWORD'
-        : 'DB_PASSWORD';
-    rows = [{ key, value: '', used_for_migration: true }];
-  }
-  return rows || [];
-}
-
-function getMigrationPassword(role) {
-  const db = role === 'source' ? state.sourceDb : getDetectedTargetDb();
-  const rows = getPasswordRows(role);
-  const values = pwdValuesMap(role);
-  const confirmed = pwdConfirmedMap(role);
-
-  const migrationRow = rows.find(r => r.used_for_migration && confirmed[r.key]);
-  if (migrationRow) {
-    const val = (values[migrationRow.key] ?? migrationRow.value ?? '').trim();
-    if (val) return val;
-  }
-
-  const order = db === 'mysql' || db === 'mariadb'
-    ? ['MYSQL_ROOT_PASSWORD', 'MYSQL_PASSWORD', 'DB_PASSWORD']
-    : db === 'postgresql' || db === 'timescaledb'
-      ? ['POSTGRES_PASSWORD', 'DB_PASSWORD']
-      : ['DB_PASSWORD', 'MYSQL_ROOT_PASSWORD', 'MYSQL_PASSWORD', 'POSTGRES_PASSWORD'];
-
-  for (const key of order) {
-    if (confirmed[key] && (values[key] ?? '').trim()) return values[key].trim();
-  }
-  // Null is OK when server_held — migrate/validate inject from the vault (autopass).
-  return null;
-}
-
-function rowHasSecret(role, row) {
-  const values = pwdValuesMap(role);
-  const confirmed = pwdConfirmedMap(role);
-  if (confirmed[row.key] && (values[row.key] ?? row.value ?? '').trim()) return true;
-  // Phase-1 scrubbed APIs mark secrets the server still holds for autofill/autopass.
-  return !!row.server_held;
-}
-
-function hasDbCredentials(role) {
-  const db = role === 'source' ? state.sourceDb : state.targetDb;
-  if (!dbNeedsPassword(db)) return true;
-  if (!passwordCandidatesConfirmed(role)) return false;
-  if (getMigrationPassword(role)) return true;
-  const rows = getPasswordRows(role);
-  return rows.some(r => r.used_for_migration && r.server_held)
-    || rows.some(r => r.server_held);
-}
-
-function getSourcePasswordCandidates() {
-  const analysis = state.bundleStatus?.analysis || state.uploadInfo?.analysis;
-  const detected = (analysis
-    ? clampMarzbanSourceDb(analysis.detected_source_db, analysis)
-    : null) || state.sourceDb;
-  // SQLite backups have no DB password — never surface live/stale .env secrets.
-  if (!dbNeedsPassword(detected)) return [];
-  // With an uploaded backup, only use that backup's candidates — never live
-  // Marzban or PasarGuard Timescale secrets as "source" passwords.
-  if (analysis) {
-    return analysis.password_candidates?.length ? analysis.password_candidates : [];
-  }
-  if (state.systemCheck?.marzban_password_candidates?.length) {
-    return state.systemCheck.marzban_password_candidates;
-  }
-  return [];
-}
-
-function getTargetPasswordCandidates() {
-  if (state.systemCheck?.pasarguard_password_candidates?.length) {
-    return state.systemCheck.pasarguard_password_candidates;
-  }
-  return [];
-}
-
-function passwordCandidatesConfirmed(role) {
-  const rows = getPasswordRows(role);
-  if (!rows.length) return true;
-  return rows.every(r => rowHasSecret(role, r));
-}
-
-function pwdFieldId(role, key) {
-  return `pwd-${role}-${key}`;
-}
-
-function resolveVaultScope(role) {
-  if (role === 'target') return 'live:pasarguard';
-  // Source vault: uploaded backup first. Never hydrate source fields from
-  // live:pasarguard (that is the TARGET Timescale/MySQL install).
-  if (state.uploadId) return `upload:${state.uploadId}`;
-  if (state.uploadBundleId) return `bundle:${state.uploadBundleId}`;
-  if (state.bundleStatus?.analysis || state.uploadInfo?.analysis) {
-    // Upload present but no vault scope id — do not fall back to live Marzban.
-    return null;
-  }
-  const panel = state.selectedPanel?.id;
-  if (panel === 'marzban' || panel === 'marzneshin') return 'live:marzban';
-  if (state.systemCheck?.marzban_password_candidates?.length) return 'live:marzban';
-  return null;
-}
-
-async function hydratePasswordsFromVault(role) {
-  const scope = resolveVaultScope(role);
-  if (!scope) return;
-  const gen = (state.pwdHydrateGen[role] = (state.pwdHydrateGen[role] || 0) + 1);
-  try {
-    const data = await fetchJson(
-      `/api/credentials/candidates?scope=${encodeURIComponent(scope)}`,
-      {},
-      { retries: 1, timeoutMs: 12000 },
-    );
-    if (gen !== state.pwdHydrateGen[role]) return;
-    const cands = data?.candidates || [];
-    if (!cands.length) return;
-
-    const values = pwdValuesMap(role);
-    const confirmed = pwdConfirmedMap(role);
-    let changed = false;
-
-    // Seed candidate rows when scrubbed analysis had none (e.g. separate env slot).
-    const existing = role === 'source' ? getSourcePasswordCandidates() : getTargetPasswordCandidates();
-    if (!existing.length) {
-      const scrubbed = cands.map(c => {
-        const { value, ...rest } = c;
-        return { ...rest, server_held: !!value || !!rest.server_held };
-      });
-      if (role === 'source') state.sourcePasswordCandidates = scrubbed;
-      else state.targetPasswordCandidates = scrubbed;
-      changed = true;
-    } else {
-      // Mark matching keys as server-held so step gates unlock before/without typing.
-      for (const c of cands) {
-        if (!c.value) continue;
-        const row = (role === 'source' ? state.sourcePasswordCandidates : state.targetPasswordCandidates)
-          ?.find(r => r.key === c.key);
-        if (row && !row.server_held) {
-          row.server_held = true;
-          changed = true;
-        }
-      }
-    }
-
-    for (const c of cands) {
-      const val = (c.value || '').trim();
-      if (!val) continue;
-      if (!(values[c.key] || '').trim()) {
-        values[c.key] = val;
-        confirmed[c.key] = true;
-        changed = true;
-      } else if (!confirmed[c.key]) {
-        confirmed[c.key] = true;
-        changed = true;
-      }
-    }
-
-    if (changed) {
-      renderPasswordCandidates(role, { skipHydrate: true });
-      updateStepButtons();
-    }
-  } catch (_) {
-    // Autofill is best-effort; migrate still uses server autopass when vault is warm.
-  }
-}
-
-function clearSourcePasswordState() {
-  state.sourcePasswordCandidates = [];
-  state.sourcePwdConfirmed = {};
-  state.sourcePwdValues = {};
-}
-
-function renderPasswordCandidates(role, { skipHydrate = false } = {}) {
-  const isSource = role === 'source';
-  const container = document.getElementById(isSource ? 'sourcePasswordCandidates' : 'targetPasswordCandidates');
-  if (!container) return;
-
-  const db = isSource ? state.sourceDb : getDetectedTargetDb();
-  if (!dbNeedsPassword(db)) {
-    if (isSource) clearSourcePasswordState();
-    container.classList.add('hidden');
-    container.innerHTML = '';
-    return;
-  }
-
-  let candidates = isSource ? getSourcePasswordCandidates() : getTargetPasswordCandidates();
-  // Prefer hydrated state rows when analysis is empty but vault seeded candidates.
-  if (!candidates.length) {
-    candidates = isSource ? state.sourcePasswordCandidates : state.targetPasswordCandidates;
-  }
-  if (!candidates.length) {
-    const key = db === 'mysql' || db === 'mariadb'
-      ? 'MYSQL_ROOT_PASSWORD'
-      : db === 'postgresql' || db === 'timescaledb'
-        ? 'POSTGRES_PASSWORD'
-        : 'DB_PASSWORD';
-    candidates = [{ key, value: '', used_for_migration: true }];
-  }
-
-  if (isSource) state.sourcePasswordCandidates = candidates;
-  else state.targetPasswordCandidates = candidates;
-
-  const values = pwdValuesMap(role);
-  const confirmed = pwdConfirmedMap(role);
-
-  container.innerHTML = `
-    <div class="pwd-candidates-title">${t('dbCred.confirmTitle')}</div>
-    ${candidates.map(c => {
-      const fid = pwdFieldId(role, c.key);
-      const isConfirmed = !!confirmed[c.key] || (!!(values[c.key] || '').trim() && !!c.server_held);
-      return `
-      <div class="pwd-field-row ${isConfirmed ? 'confirmed' : ''}" data-role="${role}" data-key="${c.key}">
-        <div class="pwd-field-head">
-          <span class="pwd-candidate-key">${c.key}</span>
-          ${c.used_for_migration ? `<span class="pwd-migration-badge">${t('dbCred.usedForMigration')}</span>` : ''}
-        </div>
-        <div class="pwd-field-controls">
-          <input type="text" class="pwd-field-input" id="${fid}" data-role="${role}" data-key="${c.key}"
-            autocomplete="off" spellcheck="false" ${isConfirmed ? 'readonly' : ''}>
-          <button type="button" class="btn btn-confirm-pwd ${isConfirmed ? 'is-confirmed' : ''}"
-            data-role="${role}" data-key="${c.key}" onclick="confirmPasswordField('${role}', '${c.key}')">
-            ${isConfirmed ? t('dbCred.confirmedBtn') : t('dbCred.confirmBtn')}
-          </button>
-        </div>
-      </div>`;
-    }).join('')}
-    <p class="check-detail pwd-field-hint">${t('dbCred.confirmHint')}</p>`;
-
-  candidates.forEach(c => {
-    const input = document.getElementById(pwdFieldId(role, c.key));
-    if (!input) return;
-    // Broad APIs stay scrubbed; scoped vault hydrate fills values locally.
-    const val = values[c.key] ?? '';
-    input.value = val;
-    if (c.masked && !input.placeholder) input.placeholder = c.masked;
-    input.addEventListener('input', () => {
-      values[c.key] = input.value;
-      if (confirmed[c.key]) {
-        confirmed[c.key] = false;
-        renderPasswordCandidates(role, { skipHydrate: true });
-      } else {
-        updateStepButtons();
-      }
-    });
-  });
-
-  container.classList.remove('hidden');
-  if (!skipHydrate) void hydratePasswordsFromVault(role);
-}
-
-function confirmPasswordField(role, key) {
-  const values = pwdValuesMap(role);
-  const confirmed = pwdConfirmedMap(role);
-  const input = document.getElementById(pwdFieldId(role, key));
-  const val = input?.value?.trim();
-  if (!val) {
-    input?.focus();
-    return;
-  }
-  values[key] = val;
-  confirmed[key] = true;
-  renderPasswordCandidates(role, { skipHydrate: true });
-  updateStepButtons();
-}
 
 function copyTextToClipboard(text) {
   if (navigator.clipboard && window.isSecureContext) {
@@ -445,113 +65,8 @@ function copyTextToClipboard(text) {
   });
 }
 
-function copyEnvCmd(role) {
-  const cmdEl = document.getElementById(role === 'source' ? 'sourceEnvCmd' : 'targetEnvCmd');
-  const btn = document.getElementById(role === 'source' ? 'btnCopySourceEnv' : 'btnCopyTargetEnv');
-  const cmd = cmdEl?.textContent?.trim() || '';
-  if (!cmd) return;
-  copyTextToClipboard(cmd).then(() => {
-    if (!btn) return;
-    const orig = btn.textContent;
-    btn.textContent = t('copied');
-    btn.classList.add('copied');
-    setTimeout(() => {
-      btn.textContent = orig;
-      btn.classList.remove('copied');
-    }, 1600);
-  }).catch(() => {
-    if (btn) {
-      btn.textContent = t('copyFailed');
-      setTimeout(() => { btn.textContent = t('step3.copyCmd'); }, 2000);
-    }
-  });
-}
-
-function updateSourceCredentialsVisibility() {
-  const box = document.getElementById('sourceDbCredentials');
-  if (!box) return;
-  // Only a live Marzban database needs a login; an upload is read in a temporary server.
-  const needs = dbNeedsPassword(state.sourceDb) && !state.uploadBundleId && !usesRedirect()
-    && !!state.detected?.marzban;
-  box.classList.toggle('hidden', !needs);
-  if (needs) {
-    const portEl = document.getElementById('sourceDbPort');
-    if (portEl && !portEl.value) portEl.placeholder = defaultDbPort(state.sourceDb);
-    applySourceEnvDefaults();
-    renderPasswordCandidates('source');
-  } else {
-    clearSourcePasswordState();
-    const pwdBox = document.getElementById('sourcePasswordCandidates');
-    if (pwdBox) {
-      pwdBox.classList.add('hidden');
-      pwdBox.innerHTML = '';
-    }
-  }
-}
-
-function updateTargetCredentialsVisibility() {
-  const box = document.getElementById('targetDbCredentials');
-  if (!box) return;
-  const db = getDetectedTargetDb();
-  // Hiddify imports via panel container — no target DB password needed from user
-  const needs = db
-    && dbNeedsPassword(db)
-    && !needsPasarguardInstall();
-  box.classList.toggle('hidden', !needs);
-  if (needs) {
-    applyTargetEnvDefaults();
-    renderPasswordCandidates('target');
-  }
-}
-
-function applySourceEnvDefaults() {
-  const env = getSourceEnvSummary();
-  const userEl = document.getElementById('sourceDbUser');
-  const nameEl = document.getElementById('sourceDbName');
-  const hostEl = document.getElementById('sourceDbHost');
-  const portEl = document.getElementById('sourceDbPort');
-  if (!env) {
-    if (userEl && !userEl.value && (state.sourceDb === 'mysql' || state.sourceDb === 'mariadb')) {
-      userEl.value = 'root';
-    }
-    if (nameEl && !nameEl.value && (state.sourceDb === 'mysql' || state.sourceDb === 'mariadb')) {
-      nameEl.value = 'marzban';
-    }
-    return;
-  }
-  if (userEl && env.db_user && !userEl.value) userEl.value = env.db_user;
-  else if (userEl && !userEl.value && (state.sourceDb === 'mysql' || state.sourceDb === 'mariadb')) {
-    userEl.value = 'root';
-  }
-  if (nameEl && env.db_name && !nameEl.value) nameEl.value = env.db_name;
-  else if (nameEl && !nameEl.value && (state.sourceDb === 'mysql' || state.sourceDb === 'mariadb')) {
-    nameEl.value = 'marzban';
-  }
-  if (hostEl && env.db_host) hostEl.value = env.db_host;
-  if (portEl && env.db_port) portEl.value = env.db_port;
-}
-
-function setupCredentialListeners() {
-  ['sourceDbUser', 'sourceDbName', 'sourceDbHost', 'sourceDbPort'].forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el || el.dataset.bound) return;
-    el.dataset.bound = '1';
-    el.addEventListener('input', () => updateStepButtons());
-  });
-}
-
-function needsPasarguardInstall() {
-  const panel = state.selectedPanel;
-  if (!panel) return false;
-  if (panel.id === 'marzban') return false;
-  if (panel.id === 'pasarguard') return !state.detected?.pasarguard;
-  if (panel.prerequisites?.pasarguard_required) return !state.detected?.pasarguard;
-  return false;
-}
-
 function dbDisplayName(db) {
-  const names = { sqlite: 'SQLite', mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', timescaledb: 'TimescaleDB' };
-  return names[db] || db;
+  return DB_DISPLAY_NAMES[db] || db;
 }
 
 function fmtBytes(bytes) {
@@ -705,24 +220,6 @@ function renderUploadResourceCard() {
   renderResourceCardInto(document.getElementById('restoreUploadResourceCard'), 'restore');
 }
 
-function detectMarzbanSourceDb() {
-  const analysis = state.bundleStatus?.analysis || state.uploadInfo?.analysis;
-  // Uploaded backup wins over live install — and never use pasarguard_db.
-  if (analysis) {
-    const clamped = clampMarzbanSourceDb(analysis.detected_source_db, analysis);
-    if (clamped) return clamped;
-  }
-  const uploadDb = state.prereqData?.detected?.upload_source_db;
-  if (uploadDb) {
-    const clamped = clampMarzbanSourceDb(uploadDb, analysis);
-    if (clamped) return clamped;
-  }
-  // No usable upload analysis — live Marzban only (never PasarGuard target).
-  const live = state.detected?.marzban_db || state.systemCheck?.marzban_db || null;
-  if (live && MARZBAN_SOURCE_DBS.includes(live)) return live;
-  return null;
-}
-
 document.addEventListener('DOMContentLoaded', async () => {
   // Avoid leaking the one-time bootstrap token via history/Referer.
   try {
@@ -749,7 +246,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const statusMsg = document.getElementById('statusMsg');
   if (statusMsg) statusMsg.textContent = t('step5.preparing');
   setupUpload();
-  setupCredentialListeners();
   updateStepButtons();
   showPhase('welcome');
 
@@ -787,7 +283,7 @@ async function parseResponseJson(res) {
   if (!text || !String(text).trim()) {
     throw new Error(
       `Empty response from server (HTTP ${res.status}). `
-      + 'Migration was not started — check pg-migrator is running, then retry once. '
+      + 'Migration was not started — check r-migrator is running, then retry once. '
       + `/ پاسخ خالی از سرور (HTTP ${res.status}). مهاجرت شروع نشده؛ سرویس را چک کنید و فقط یک‌بار دوباره بزنید.`,
     );
   }
@@ -804,15 +300,12 @@ async function parseResponseJson(res) {
 function applySystemCheck(sys) {
   if (!sys) return;
   state.systemCheck = sys;
-  state.pasarguardEnvSummary = null;
   state.detected = {
     ...state.detected,
-    pasarguard: sys.pasarguard,
-    marzban: sys.marzban,
-    pasarguard_db: sys.pasarguard_db,
-    marzban_db: sys.marzban_db,
+    rebecca: sys.rebecca,
+    rebecca_db: sys.rebecca_db,
   };
-  if (typeof updateWelcomePgStatus === 'function') updateWelcomePgStatus();
+  if (typeof updateWelcomeRStatus === 'function') updateWelcomeRStatus();
   renderUploadResourceCard();
 }
 
@@ -827,7 +320,7 @@ async function loadInfo() {
       if (verEl) verEl.textContent = `v${data.version}`;
     }
     if (data.upload_limits) state.uploadLimits = data.upload_limits;
-    if (data.pasarguard_install_guide) state.installGuide = data.pasarguard_install_guide;
+    if (data.rebecca_install_guide) state.installGuide = data.rebecca_install_guide;
     if (data.system) applySystemCheck(data.system);
     if (data.panel_access) state.panelAccess = data.panel_access;
     state.installedPanels = data.installed_panels || [];
@@ -871,42 +364,21 @@ function canProceedStep1() {
 }
 
 function canProceedStep2() {
-  const panel = state.selectedPanel;
-  if (panel?.id === 'marzban') {
-    const zipProblem = bundleZipProblem();
-    if (zipProblem && state.uploadMode !== 'separate') return zipProblem;
-    const db = detectMarzbanSourceDb();
-    if (!db) return t('block.detectSourceDb');
-    state.sourceDb = db;
-  } else if (!state.sourceDb) {
-    return t('block.noSourceDb');
-  }
-  // Prefer upload analysis for Marzban — never let PasarGuard target contaminate source.
+  if (!uploadSatisfied()) return (state.uploadMode !== 'separate' && bundleZipProblem()) || t('block.uploadsIncomplete');
+  state.sourceDb = detectSourceDb();
+  return state.sourceDb ? null : t('block.detectSourceDb');
+}
+
+/** Engine of the uploaded database, else of the panel that runs on this server. */
+function detectSourceDb() {
   const analysis = state.bundleStatus?.analysis || state.uploadInfo?.analysis;
-  if (panel?.id === 'marzban' && analysis) {
-    const clamped = clampMarzbanSourceDb(analysis.detected_source_db, analysis);
-    if (clamped) state.sourceDb = clamped;
-  } else if (analysis?.detected_source_db === 'sqlite') {
-    state.sourceDb = 'sqlite';
-  }
-  const needsPwd = dbNeedsPassword(state.sourceDb) && !state.uploadBundleId && !usesRedirect();
-  if (!needsPwd) {
-    // SQLite / no-password engines: drop any leftover confirm gate state.
-    clearSourcePasswordState();
-  }
-  if (needsPwd && !hasDbCredentials('source')) {
-    if (!passwordCandidatesConfirmed('source')) {
-      return t('block.passwordNotConfirmed');
-    }
-    return t('block.sourceCredsIncomplete');
-  }
-  if (!uploadSatisfied()) {
-    const zp = bundleZipProblem();
-    if (zp && state.uploadMode !== 'separate') return zp;
-    return t('block.uploadsIncomplete');
-  }
-  if (analysis?.detected_source_db) state.sourceDb = analysis.detected_source_db;
-  return null;
+  return analysis?.detected_source_db
+    || (state.installedPanels || []).find((p) => p.id === state.selectedPanel?.id)?.engine
+    || null;
+}
+
+function needsRebeccaInstall() {
+  return !state.detected?.rebecca;
 }
 
 function uploadSatisfied() {
@@ -916,38 +388,18 @@ function uploadSatisfied() {
   return !!state.bundleStatus?.complete;
 }
 
-function bundleHasEnvPassword() {
-  const slots = state.bundleStatus?.slots || [];
-  return slots.some(s => s.id === 'env' && s.ok);
-}
-
 function canProceedStep3() {
   const db = getDetectedTargetDb();
   if (!db) return t('block.noTargetDbDetected');
   state.targetDb = db;
-  if (needsPasarguardInstall()) return t('block.pasarguardMissing');
-  if (dbNeedsPassword(db) && !hasDbCredentials('target')) {
-    if (!passwordCandidatesConfirmed('target')) {
-      return t('block.passwordNotConfirmed');
-    }
-    return t('block.targetCredsIncomplete');
-  }
+  if (needsRebeccaInstall()) return t('block.rebeccaMissing');
   return null;
 }
 
 function getDetectedTargetDb() {
-  return state.systemCheck?.pasarguard_db
-    || state.detected?.pasarguard_db
+  return state.systemCheck?.rebecca_db
+    || state.detected?.rebecca_db
     || null;
-}
-
-function applyTargetEnvDefaults() {
-  const env = state.systemCheck?.pasarguard_env;
-  if (!env) return;
-  const hostEl = document.getElementById('targetDbHost');
-  const portEl = document.getElementById('targetDbPort');
-  if (hostEl && env.db_host) hostEl.value = env.db_host;
-  if (portEl && env.db_port) portEl.value = env.db_port;
 }
 
 function renderDetectedTargetDb() {
@@ -955,7 +407,6 @@ function renderDetectedTargetDb() {
   if (!card) return;
 
   const db = getDetectedTargetDb();
-  const env = state.systemCheck?.pasarguard_env;
   const s = t('step3.detected');
 
   if (!db) {
@@ -965,23 +416,12 @@ function renderDetectedTargetDb() {
   }
 
   state.targetDb = db;
-  applyTargetEnvDefaults();
-
-  const host = env?.db_host || '127.0.0.1';
-  const port = env?.db_port || defaultDbPort(db) || '—';
-  const user = env?.db_user || defaultTargetDbUser(db);
-  const dbName = env?.db_name || 'pasarguard';
-
   card.innerHTML = `
     <h3>${s.title}</h3>
     <div class="detected-db-type">${dbDisplayName(db)}</div>
-    <div class="detected-db-row"><span class="label">${s.user}</span><span class="value">${user}</span></div>
-    <div class="detected-db-row"><span class="label">${s.dbName}</span><span class="value">${dbName}</span></div>
-    <div class="detected-db-row"><span class="label">${s.host}</span><span class="value">${host}</span></div>
-    <div class="detected-db-row"><span class="label">${s.port}</span><span class="value">${port}</span></div>
+    <p class="check-detail">${s.auto}</p>
   `;
   card.classList.remove('hidden');
-  renderPasswordCandidates('target');
 }
 
 function updateStepButtons() {
@@ -1027,7 +467,7 @@ async function goStep(n, opts = {}) {
   }
 
   if (n === 1) renderPanels();
-  if (n === 2) renderSourceDbs();
+  if (n === 2) { renderDetectedSource(); renderUploadSection(); }
   if (n === 3) renderTargetDbs();
   if (n === 4) renderSummary();
 
@@ -1064,27 +504,19 @@ async function validateMigrationRequest() {
   }
 }
 
-/** Old links of this panel are kept through pg-redirect (Marzban links work as they are). */
+/** Old links of this panel are kept through r-redirect. */
 function usesRedirect() {
   return state.selectedPanel?.subscription_mode === 'redirect';
 }
 
 function buildMigrationBody() {
-  const src = readDbCredentials('source');
-  const tgt = readDbCredentials('target');
   const installRedirect = document.getElementById('installRedirect')?.checked ?? true;
   const body = {
     source_panel: state.selectedPanel?.id,
     source_db: state.sourceDb,
-    target_db: state.targetDb,
-    ...src,
-    ...tgt,
     upload_id: state.uploadId,
     upload_bundle_id: state.uploadBundleId,
     install_redirect: installRedirect,
-    skip_bad_user_rows: document.getElementById('chkSkipBadUserRows')?.checked ?? true,
-    disable_nodes_after_migrate: document.getElementById('chkMigrateDisableNodes')?.checked ?? true,
-    marzban_mode: 'fresh',
   };
   if (installRedirect && usesRedirect()) {
     // Only what the person typed: the server knows the panel's own address, port and scheme better.
@@ -1172,7 +604,7 @@ function bindRedirectFormOnce() {
 function renderPanels() {
   const grid = document.getElementById('panelGrid');
   const lang = state.lang;
-  grid.innerHTML = state.panels.filter(p => p.show_in_migrate !== false).map(p => {
+  grid.innerHTML = state.panels.map(p => {
     const disabled = p.enabled === false || p.coming_soon;
     const badge = disabled
       ? `<span class="support-badge support-soon">${t('support.comingSoon')}</span>`
@@ -1231,11 +663,7 @@ async function renderPanelPrereqs(id) {
   prereqEl.innerHTML = '<div style="text-align:center;padding:12px;color:var(--text-dim)">...</div>';
 
   try {
-    const params = new URLSearchParams();
-    if (state.uploadId) params.set('upload_id', state.uploadId);
-    if (state.uploadBundleId) params.set('upload_bundle_id', state.uploadBundleId);
-    const qs = params.toString() ? `?${params}` : '';
-    const res = await fetch(`/api/prerequisites/${id}${qs}`);
+    const res = await fetch(`/api/prerequisites/${id}`);
     const data = await res.json();
     state.prereqData = data;
     state.detected = data.detected || {};
@@ -1261,126 +689,41 @@ async function renderPanelPrereqs(id) {
   }
 }
 
-function renderMarzbanDetectedSource() {
-  const section = document.getElementById('marzbanSourceSection');
-  const grid = document.getElementById('sourceDbGrid');
-  if (!section || !grid) return;
-
-  section.classList.remove('hidden');
-  grid.classList.add('hidden');
-
-  const labelEl = document.getElementById('marzbanDetectedDbLabel');
-  if (labelEl) labelEl.textContent = t('step2.marzbanDetectedLabel');
-
-  const db = detectMarzbanSourceDb();
-  const valueEl = document.getElementById('marzbanDetectedDbValue');
-  const hintEl = document.getElementById('marzbanDetectedDbHint');
-  if (valueEl) {
-    valueEl.textContent = db ? dbDisplayName(db) : '—';
-    valueEl.classList.toggle('pending', !db);
-  }
-  if (hintEl) {
-    hintEl.textContent = db ? t('step2.marzbanDetectedOk') : t('step2.marzbanDetectedWait');
-  }
+function renderDetectedSource() {
+  const db = detectSourceDb();
+  document.getElementById('marzbanDetectedDbLabel').textContent = t('step2.detectedLabel');
+  const value = document.getElementById('marzbanDetectedDbValue');
+  value.textContent = db ? dbDisplayName(db) : '—';
+  value.classList.toggle('pending', !db);
+  document.getElementById('marzbanDetectedDbHint').textContent = t(db ? 'step2.detectedOk' : 'step2.detectedWait');
   if (db) state.sourceDb = db;
-
-  const needsPwd = dbNeedsPassword(db);
-  updateSourceCredentialsVisibility();
-}
-
-function renderSourceDbs() {
-  const panel = state.selectedPanel;
-  if (!panel) return goStep(1);
-
-  if (panel.id === 'marzban') {
-    const h2 = document.querySelector('#step2 h2');
-    const desc = document.querySelector('#step2 .desc');
-    if (h2) h2.textContent = t('step2.marzbanH2');
-    if (desc) desc.textContent = t('step2.marzbanDesc');
-    renderMarzbanDetectedSource();
-    renderUploadSection();
-    return;
-  }
-
-  document.getElementById('marzbanSourceSection')?.classList.add('hidden');
-  const grid = document.getElementById('sourceDbGrid');
-  grid.classList.remove('hidden');
-
-  const lang = state.lang;
-  grid.innerHTML = panel.supported_source_dbs.map(db => {
-    // Never badge PasarGuard target engine onto a source-panel picker.
-    const auto = panel.id === 'pasarguard'
-      ? state.detected?.pasarguard_db === db
-      : state.detected?.marzban_db === db;
-    return `
-      <div class="db-card ${auto ? 'has-badge' : ''}" data-db="${db}" onclick="selectSourceDb('${db}')">
-        <h4>${dbDisplayName(db)}</h4>
-        ${auto ? `<span class="db-badge">${lang === 'fa' ? 'شناسایی‌شده' : lang === 'ru' ? 'Обнаружено' : 'Detected'}</span>` : ''}
-      </div>`;
-  }).join('');
-
-  if (panel.id === 'pasarguard' && state.detected?.pasarguard_db) {
-    selectSourceDb(state.detected.pasarguard_db);
-  } else if (
-    state.detected?.marzban_db
-    && panel.supported_source_dbs.includes(state.detected.marzban_db)
-  ) {
-    selectSourceDb(state.detected.marzban_db);
-  } else if (panel.supported_source_dbs.length === 1) {
-    selectSourceDb(panel.supported_source_dbs[0]);
-  } else {
-    renderUploadSection();
-  }
-}
-
-function selectSourceDb(db) {
-  state.sourceDb = db;
-  if (!dbNeedsPassword(db)) clearSourcePasswordState();
-  document.querySelectorAll('#sourceDbGrid .db-card').forEach(c => {
-    c.classList.toggle('selected', c.dataset.db === db);
-  });
-  updateSourceCredentialsVisibility();
-  renderUploadSection();
-  updateStepButtons();
 }
 
 async function renderTargetDbs() {
   const panel = state.selectedPanel;
   if (!panel || !state.sourceDb) return goStep(2);
 
-  const h2 = document.querySelector('#step3 h2');
-  const desc = document.querySelector('#step3 .desc');
-
-  if (panel.id === 'marzban') {
-    if (h2) h2.textContent = t('step3.marzbanH2');
-    if (desc) desc.textContent = t('step3.marzbanDescAuto');
-  } else {
-    if (h2) h2.textContent = t('step3.h2');
-    if (desc) desc.textContent = t('step3.descAuto');
-  }
-
   renderDetectedTargetDb();
 
-  const needsPg = needsPasarguardInstall();
-  const installSection = document.getElementById('installPgSection');
-  installSection?.classList.toggle('hidden', !needsPg);
-  if (needsPg) {
-    const title = document.getElementById('installPgMissingTitle');
-    const desc = document.getElementById('installPgMissingDesc');
+  const needsR = needsRebeccaInstall();
+  const installSection = document.getElementById('installRSection');
+  installSection?.classList.toggle('hidden', !needsR);
+  if (needsR) {
+    const title = document.getElementById('installRMissingTitle');
+    const desc = document.getElementById('installRMissingDesc');
     const goBtn = document.getElementById('btnGoInstallTab');
-    if (title) title.textContent = t('step3.pgMissing');
-    if (desc) desc.textContent = t('step3.pgMissingDesc');
-    if (goBtn) goBtn.textContent = t('needPg.goInstall');
+    if (title) title.textContent = t('step3.rMissing');
+    if (desc) desc.textContent = t('step3.rMissingDesc');
+    if (goBtn) goBtn.textContent = t('needR.goInstall');
   }
 
-  updateTargetCredentialsVisibility();
   updateStepButtons();
 }
 
 
 
-async function recheckPasarguard() {
-  const btn = document.getElementById('btnRecheckPg');
+async function recheckRebecca() {
+  const btn = document.getElementById('btnRecheckR');
   if (btn) btn.disabled = true;
   await loadSystemCheck();
   if (state.selectedPanel) {
@@ -1398,7 +741,6 @@ function renderSummary() {
   const panel = state.selectedPanel;
   const lang = state.lang;
   const s = t('step4.summary');
-  const names = { sqlite: 'SQLite', mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', timescaledb: 'TimescaleDB' };
 
   const analysis = state.bundleStatus?.analysis || state.uploadInfo?.analysis;
   const users = analysis?.database?.users;
@@ -1410,9 +752,9 @@ function renderSummary() {
     ? ` <span class="support-badge support-experimental">${t('support.experimental')}</span>` : '';
   const rows = [
     [s.source, `${panelLatinName(panel)}${badge}`],
-    [s.sourceDb, names[state.sourceDb] || (state.sourceDb === 'json' ? 'JSON' : '—')],
+    [s.sourceDb, dbDisplayName(state.sourceDb) || '—'],
     [s.users, users != null ? Number(users).toLocaleString() : ''],
-    [s.targetDb, `PasarGuard · ${names[state.targetDb] || '—'}`],
+    [s.targetDb, `Rebecca · ${dbDisplayName(state.targetDb) || '—'}`],
     [s.links, t(`sub.${panel.subscription_mode}`)],
     [s.backup, `<span dir="auto">${escapeHtmlApp(origin)}</span>`],
   ];
@@ -1425,34 +767,12 @@ function renderSummary() {
   bindRedirectFormOnce();
   loadRedirectDefaults();
 
-  const optBox = document.getElementById('migrateOptimizeOptions');
-  const isMarzban = panel.id === 'marzban';
-  // Skipping broken rows is for every panel; only Marzban brings nodes along.
-  if (optBox) optBox.classList.remove('hidden');
-  const disableNodesRow = document.getElementById('migrateDisableNodesRow');
-  if (disableNodesRow) disableNodesRow.classList.toggle('hidden', !isMarzban);
-  {
-    const lang = state.lang;
-    const s4 = (I18N[lang] || I18N.fa).step4 || {};
-    const title = document.getElementById('migrateOptimizeTitle');
-    const skipLbl = document.getElementById('chkSkipBadUserRowsLabel');
-    const skipHint = document.getElementById('chkSkipBadUserRowsHint');
-    const disLbl = document.getElementById('chkMigrateDisableNodesLabel');
-    const disHint = document.getElementById('chkMigrateDisableNodesHint');
-    if (title) title.textContent = s4.optimizeTitle || '';
-    if (skipLbl) skipLbl.textContent = s4.skipBadUserRows || '';
-    if (skipHint) skipHint.textContent = s4.skipBadUserRowsHint || '';
-    if (disLbl) disLbl.textContent = s4.disableNodes || '';
-    if (disHint) disHint.textContent = s4.disableNodesHint || '';
-    const redirLbl = document.getElementById('installRedirectLabel');
-    const redirHint = document.getElementById('installRedirectHint');
-    if (redirLbl) redirLbl.textContent = s4.redirect || '';
-    if (redirHint) redirHint.textContent = s4.redirectHint || '';
-    syncRedirectFormUi();
-  }
+  document.getElementById('installRedirectLabel').textContent = t('step4.redirect');
+  document.getElementById('installRedirectHint').textContent = t('step4.redirectHint');
+  syncRedirectFormUi();
 
   const warnEl = document.getElementById('finalWarnings');
-  // The first two ask to install PasarGuard and to upload; here both are done.
+  // The first two ask to install Rebecca and to upload; here both are done.
   const warnings = (tr(panel.warnings, lang) || []).slice(2);
   if (warnings.length) {
     warnEl.innerHTML = warnings.map(w => `<p class="warn-line">${statusIcon('warn')}<span>${w}</span></p>`).join('');
@@ -1569,106 +889,17 @@ function fmtMsg(template, vars) {
   return s;
 }
 
-function renderPostMigrateSection(result) {
-  const section = document.getElementById('postMigrateSection');
-  const tipEl = document.getElementById('groupBulkTip');
-  const titleEl = document.getElementById('incompleteTransferTitle');
-  const grid = document.getElementById('incompleteTransferGrid');
-  if (!section || !tipEl || !grid) return;
-
-  const panelId = state.selectedPanel?.id;
-  const groups = (result?.transfer_summary || []).find((row) => row.table === 'groups');
-  const showGroupTip = (panelId === 'marzban' || panelId === 'pasarguard') && !(Number(groups?.count) > 0);
-  const report = result?.copy_report;
-  const incomplete = report?.incomplete || [];
-  const rowSkips = report?.row_skips || result?.skip_report || {};
-
-  if (!showGroupTip && !incomplete.length && !Object.keys(rowSkips).length) {
-    section.classList.add('hidden');
-    return;
-  }
-
-  section.classList.remove('hidden');
-  tipEl.textContent = showGroupTip ? t('step6.groupBulkTip') : '';
-  tipEl.classList.toggle('hidden', !showGroupTip);
-
-  if (!incomplete.length && !Object.keys(rowSkips).length) {
-    titleEl.classList.add('hidden');
-    grid.innerHTML = '';
-    return;
-  }
-
-  titleEl.classList.remove('hidden');
-  titleEl.textContent = t('step6.incompleteTitle');
-  const incompleteHtml = incomplete.map((item) => {
-    const name = transferTableLabel(item.table);
-    const copied = fmtMsg(t('step6.incompleteCopied'), {
-      copied: item.copied,
-      source: item.source,
-    });
-    const missing = fmtMsg(t('step6.incompleteMissing'), { missing: item.missing });
-    return `
-      <div class="incomplete-transfer-card">
-        <div class="itc-name">${name}</div>
-        <div class="itc-stat">${copied}</div>
-        <div class="itc-stat itc-missing">${missing}</div>
-      </div>`;
-  }).join('');
-  const skipHtml = Object.entries(rowSkips).map(([table, info]) => {
-    const name = transferTableLabel(table);
-    const skipped = Number(info?.skipped || 0);
-    if (!skipped) return '';
-    const samples = (info?.samples || []).slice(0, 3).map((s) => {
-      const who = s.username || s.id || '';
-      const err = s.error || '';
-      return `<div class="itc-stat">${who ? `${who}: ` : ''}${err}</div>`;
-    }).join('');
-    return `
-      <div class="incomplete-transfer-card">
-        <div class="itc-name">${name}</div>
-        <div class="itc-stat itc-missing">${fmtMsg(t('step6.skippedRows'), { skipped })}</div>
-        ${samples}
-      </div>`;
-  }).join('');
-  grid.innerHTML = incompleteHtml + skipHtml;
-}
-
 async function showSuccess(result) {
   await goStep(6, { force: true });
   document.getElementById('resultSuccess').classList.remove('hidden');
   document.getElementById('resultError').classList.add('hidden');
   document.querySelector('#resultSuccess h2').textContent = t('step6.success');
 
-  const dashRaw = result?.panel_dashboard_path
-    || result?.dashboard_path
-    || state.pasarguardEnvSummary?.panel_dashboard_path
-    || state.systemCheck?.pasarguard_env?.panel_dashboard_path
-    || state.panelAccess?.dashboard_path
-    || '';
-  const rootRaw = result?.panel_root_path
-    || state.pasarguardEnvSummary?.panel_root_path
-    || state.systemCheck?.pasarguard_env?.panel_root_path
-    || '';
-  let dash = (dashRaw && String(dashRaw).trim()) || '';
-  if (!dash) {
-    const root = (rootRaw && rootRaw !== '/' ? String(rootRaw).replace(/\/$/, '') : '');
-    dash = root ? `${root}/dashboard/` : '/dashboard/';
-  }
-  if (!dash.startsWith('/')) dash = `/${dash}`;
-  if (!dash.endsWith('/')) dash = `${dash}/`;
-  dash = dash.replace(/\/{2,}/g, '/');
-  const port = result?.panel_port || state.pasarguardEnvSummary?.panel_port || state.systemCheck?.pasarguard_env?.panel_port || '8000';
-  const accessUrl = (typeof resolveLoginUrl === 'function')
-    ? resolveLoginUrl(state.panelAccess || state.systemCheck?.panel_access)
-    : (state.panelAccess?.login_url || state.systemCheck?.panel_access?.login_url || '');
-  const hostFallback = (state.serverIp && String(state.serverIp).split(':')[0]) || '127.0.0.1';
-  const panelUrl = result?.panel_url
-    || accessUrl
-    || `https://${hostFallback}:${port}${dash}`.replace(/([^:]\/)\/+/g, '$1');
+  const panelUrl = result?.panel_url || state.panelAccess?.login_url || '#';
   document.getElementById('panelLink').href = panelUrl;
 
   const mode = result?.subscription_mode || state.selectedPanel?.subscription_mode;
-  // Redirect mode only claims "old links work" when pg-redirect actually installed.
+  // Redirect mode only claims "old links work" when r-redirect actually installed.
   let msgKey = 'successChanged';
   if (mode === 'native') {
     msgKey = 'successLinks';
@@ -1679,11 +910,6 @@ async function showSuccess(result) {
 
   if (typeof renderTransferSummaryGrid === 'function') {
     const enriched = { ...(result || {}) };
-    if (!enriched.transfer_summary && enriched.users_migrated != null) {
-      enriched.transfer_summary = [
-        { table: 'users', count: Number(enriched.users_migrated) || 0 },
-      ];
-    }
     renderTransferSummaryGrid(
       document.getElementById('migrateTransferGrid'),
       document.getElementById('migrateTransferTitle'),
@@ -1697,20 +923,6 @@ async function showSuccess(result) {
   if (tipsEl) {
     const tips = result?.old_panel_stopped ? []
       : [`<p class="warn-line">${statusIcon('warn')}<span>${t('step6.disableOldPanelTip')}</span></p>`];
-    if (result?.nodes_disabled) {
-      tips.push(`<p class="info-note">${t('step6.nodesDisabledNote')}</p>`);
-    }
-    const usageCleared = Number(result?.usage_rows_cleared || 0);
-    if (usageCleared > 0 || Number(result?.usage_tables_truncated || 0) > 0) {
-      const note = String(t('step6.usageTruncatedNote') || '')
-        .replace('{rows}', usageCleared.toLocaleString());
-      tips.push(`<p class="info-note">${statusIcon('warn')}<span>${note}</span></p>`);
-    }
-    const clears = result?.value_clears || result?.copy_report?.value_clears || [];
-    if (Array.isArray(clears) && clears.length) {
-      tips.push(`<p class="info-note">${statusIcon('warn')}<span>${t('step6.valueClearsNote')}: ${clears.length}</span></p>`);
-    }
-    tips.push(...certificateNotes(result));
     if (Number(result?.attempts || 1) > 1) tips.push(`<p class="info-note">${statusIcon('ok')}<span>${t('job.repaired')}</span></p>`);
     tipsEl.innerHTML = tips.join('');
     tipsEl.classList.remove('hidden');
@@ -1723,23 +935,6 @@ async function showSuccess(result) {
     if (Array.isArray(w) && w.length) {
       details += '<ul>' + w.map(x => `<li class="warn-line">${statusIcon('warn')}<span>${escapeHtmlApp(x)}</span></li>`).join('') + '</ul>';
     }
-  }
-  const panelBootWarn = result?.panel_boot_warning;
-  if (panelBootWarn && typeof panelBootWarn === 'object') {
-    const lang = state.lang || 'fa';
-    const body = (lang === 'fa' ? panelBootWarn.fa : lang === 'ru' ? panelBootWarn.ru : panelBootWarn.en)
-      || panelBootWarn.en || panelBootWarn.fa || '';
-    const causes = (
-      lang === 'fa' ? (panelBootWarn.causes_fa || [])
-        : lang === 'ru' ? (panelBootWarn.causes_ru || panelBootWarn.causes_en || [])
-          : (panelBootWarn.causes_en || panelBootWarn.causes_fa || [])
-    );
-    details += `<div class="warnings-box restore-panel-boot-warn"><h4>${escapeHtmlApp(t('restore.panelBootWarnTitle'))}</h4>`;
-    details += `<p class="warn-line">${statusIcon('warn')}<span>${escapeHtmlApp(body)}</span></p>`;
-    if (causes.length) {
-      details += `<ul>${causes.map((c) => `<li>${escapeHtmlApp(c)}</li>`).join('')}</ul>`;
-    }
-    details += '</div>';
   }
   if (result?.redirect_installed) {
     details += `<p class="status-inline">${statusIcon('ok')} <span>${t('step6.redirectInstalled')}</span></p>`;
@@ -1764,46 +959,7 @@ async function showSuccess(result) {
     }
   }
   document.getElementById('resultDetails').innerHTML = details;
-  renderOwnerGuideBox(result);
   renderRedirectVerifyBox(result);
-  renderPostMigrateSection(result);
-}
-
-function resolveOwnerTempKeyCmd(result) {
-  return (
-    (result && result.owner_cmd)
-    || state.installGuide?.owner_temp_key_cmd
-    || 'pasarguard cli generate-temp-key'
-  );
-}
-
-function renderOwnerGuideBox(result) {
-  const box = document.getElementById('ownerGuideBox');
-  if (!box) return;
-  const show = !!result?.show_owner_guide;
-  if (!show) {
-    box.classList.add('hidden');
-    box.innerHTML = '';
-    return;
-  }
-  const cmd = resolveOwnerTempKeyCmd(result);
-  box.classList.remove('hidden');
-  box.innerHTML = `
-    <h3 class="post-migrate-title">${t('step6.ownerGuideTitle')}</h3>
-    <p class="desc-sm">${t('step6.ownerGuideHint')}</p>
-    <ol class="guide-steps owner-guide-steps">
-      <li>${t('step6.ownerGuideStep1')}</li>
-      <li>${t('step6.ownerGuideStep2')}</li>
-      <li>${t('step6.ownerGuideStep3')}</li>
-    </ol>
-    <div class="install-cmd-row">
-      <div class="install-cmd-box"><code id="postMigrateOwnerCmd">${escapeHtmlApp(cmd)}</code></div>
-      <button type="button" class="btn btn-copy" id="btnCopyPostMigrateOwner">${t('step6.ownerGuideCopy')}</button>
-    </div>`;
-  document.getElementById('btnCopyPostMigrateOwner')?.addEventListener('click', () => {
-    if (typeof copyText === 'function') copyText('postMigrateOwnerCmd');
-    else copyTextToClipboard(cmd);
-  });
 }
 
 function renderRedirectVerifyBox(result) {
@@ -1824,7 +980,7 @@ function renderRedirectVerifyBox(result) {
     ? result.redirect_extra_ports.filter((p) => Number(p) && Number(p) !== Number(redirPort))
     : [];
   const cmds = [
-    'systemctl status pg-redirect --no-pager',
+    'systemctl status r-redirect --no-pager',
     `curl -kI https://127.0.0.1:${redirPort}/healthz`,
     `curl -I http://127.0.0.1:${redirPort}/healthz`,
     `curl -kI https://127.0.0.1:${redirPort}${probePath.startsWith('/') ? probePath : '/' + probePath}`,
@@ -2059,11 +1215,7 @@ async function renderUploadSection() {
   const notNeeded = document.getElementById('uploadNotNeeded');
   if (!panel || !section) return;
 
-  const params = new URLSearchParams({
-    panel_id: panel.id,
-    source_db: state.sourceDb || '',
-    marzban_mode: 'fresh',
-  });
+  const params = new URLSearchParams({ panel_id: panel.id });
   try {
     const res = await fetch(`/api/upload-requirements?${params}`);
     state.uploadRequirements = await res.json();
@@ -2093,7 +1245,7 @@ async function renderUploadSection() {
   document.getElementById('uploadModeZip').textContent = t('upload.modeZip');
   document.getElementById('uploadModeSeparate').textContent = t('upload.modeSeparate');
 
-  // One slot (every panel but Marzban): a single drop zone without tabs.
+  // One slot (a panel that is only one file): a single drop zone without tabs.
   const single = (reqs.slots || []).length === 1 ? reqs.slots[0] : null;
   const zipInput = document.getElementById('fileInputZip');
   document.getElementById('uploadModeTabs')?.classList.toggle('hidden', !!single);
@@ -2189,7 +1341,6 @@ async function uploadSlotFile(slot, file, parts = null) {
   if (state.uploadBundleId) form.append('bundle_id', state.uploadBundleId);
   if (state.selectedPanel) form.append('panel_id', state.selectedPanel.id);
   if (state.sourceDb) form.append('source_db', state.sourceDb);
-  form.append('marzban_mode', 'fresh');
   if (largeUploadOverrideEnabled()) form.append('allow_large_upload', '1');
 
   try {
@@ -2209,7 +1360,7 @@ async function uploadSlotFile(slot, file, parts = null) {
     const bs = data.bundle_status || {};
     const ok = !!bs.complete;
 
-    applyBundleAnalysis(bs);
+    renderDetectedSource();
     renderUploadSection();
 
     if (isPrimaryZone) {
@@ -2242,28 +1393,5 @@ async function uploadSlotFile(slot, file, parts = null) {
       status.style.color = 'var(--error)';
     }
   }
-}
-
-function applyBundleAnalysis(bs) {
-  const a = bs?.analysis;
-  if (!a) return;
-  if (state.selectedPanel?.id === 'marzban') {
-    const clamped = clampMarzbanSourceDb(a.detected_source_db, a);
-    if (clamped) {
-      state.sourceDb = clamped;
-      if (clamped === 'sqlite') clearSourcePasswordState();
-    }
-    renderMarzbanDetectedSource();
-    updateSourceCredentialsVisibility();
-  } else if (a.detected_source_db === 'sqlite') {
-    state.sourceDb = 'sqlite';
-    clearSourcePasswordState();
-    if (document.querySelector('#sourceDbGrid .db-card')) {
-      selectSourceDb('sqlite');
-    }
-  } else if (a.detected_source_db && document.querySelector('#sourceDbGrid .db-card')) {
-    selectSourceDb(a.detected_source_db);
-  }
-  updateSourceCredentialsVisibility();
 }
 

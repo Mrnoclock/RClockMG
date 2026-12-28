@@ -30,13 +30,13 @@ class ServerConfig:
     extra_ports: list[int] | None = None
     redirect_base: str = ""
     panel: str = ""
-    pasarguard_env: str = "/opt/pasarguard/.env"
+    rebecca_env: str = "/opt/rebecca/.env"
     ssl: SslConfig | None = None
     listeners: list[Listener] = field(default_factory=list)
 
     @property
     def redirect_domain(self) -> str:
-        """Alias used by older PasarGuard-style configs."""
+        """Alias used by older Rebecca-style configs."""
         return self.redirect_base
 
     def all_ports(self) -> list[int]:
@@ -101,7 +101,7 @@ def load_config(path: str | Path) -> ServerConfig:
         extra_ports=_ports(data.get("extra_ports"), but=port) or None,
         redirect_base=base,
         panel=str(data.get("panel") or ""),
-        pasarguard_env=(data.get("pasarguard_env") or "").strip() or "/opt/pasarguard/.env",
+        rebecca_env=(data.get("rebecca_env") or "").strip() or "/opt/rebecca/.env",
         ssl=ssl or SslConfig(),
         listeners=_listeners(data.get("listeners")),
     )
@@ -115,7 +115,7 @@ def build_config_dict(
     ssl_cert_pem: str = "",
     ssl_key_pem: str = "",
     host: str = "0.0.0.0",
-    pasarguard_env: str = "/opt/pasarguard/.env",
+    rebecca_env: str = "/opt/rebecca/.env",
     extra_ports: list[int] | None = None,
 ) -> dict:
     ssl_enabled = bool(ssl_cert_pem and ssl_key_pem)
@@ -126,7 +126,7 @@ def build_config_dict(
         "extra_ports": _ports(extra_ports, but=int(listen_port)),
         "redirect_base": base,
         "redirect_domain": base,
-        "pasarguard_env": pasarguard_env or "/opt/pasarguard/.env",
+        "rebecca_env": rebecca_env or "/opt/rebecca/.env",
         "panel": panel,
         "ssl": {
             "enabled": ssl_enabled,

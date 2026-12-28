@@ -1,6 +1,6 @@
-"""Bring the TLS files an xray config points at into PasarGuard's certs folder.
+"""Bring the TLS files an xray config points at into Rebecca's certs folder.
 
-The panel container only sees /var/lib/pasarguard, so a pair anywhere else (certbot,
+In Docker the panel only sees /var/lib/rebecca, so a pair anywhere else (certbot,
 acme.sh, another panel's folder) makes the whole core refuse to start. Every pair is
 checked (key belongs to certificate) before it is used, looked up by path first and by
 domain name second. When it cannot be found at all, a self-signed stand-in keeps the
@@ -19,16 +19,16 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from app.config import PASARGUARD_DATA
+from app.config import REBECCA_DATA
 
-CONTAINER_CERTS = "/var/lib/pasarguard/certs"
+CONTAINER_CERTS = "/var/lib/rebecca/certs"
 KNOWN_ROOTS = (
     Path("/etc/letsencrypt/live"),
     Path("/root/.acme.sh"),
     Path("/root/cert"),
     Path("/var/lib/marzban/certs"),
     Path("/var/lib/marzneshin/certs"),
-    Path("/var/lib/rebecca/certs"),
+    Path("/var/lib/pasarguard/certs"),
     Path("/opt/hiddify-manager/ssl"),
     Path("/opt/remnawave/nginx"),
     Path("/usr/local/s-ui/cert"),
@@ -112,9 +112,9 @@ def find_pair(domain: str, roots: Iterable[Path]) -> tuple[Path, Path] | None:
 
 
 def _on_host(path: str) -> Path:
-    """Container path of the PasarGuard data folder → path on this machine."""
-    prefix = "/var/lib/pasarguard/"
-    return PASARGUARD_DATA / path[len(prefix):] if path.startswith(prefix) else Path(path)
+    """Container path of the Rebecca data folder → path on this machine."""
+    prefix = "/var/lib/rebecca/"
+    return REBECCA_DATA / path[len(prefix):] if path.startswith(prefix) else Path(path)
 
 
 def locate(path: str, roots: Iterable[Path]) -> list[Path]:
@@ -184,11 +184,11 @@ def install_pair(cert: Path, key: Path, domain: str, certs_root: Path) -> tuple[
 def _self_signed(domain: str) -> tuple[Path, Path] | None:
     from app.services.redirect_ops import generate_self_signed_pem
 
-    work = Path(tempfile.mkdtemp(prefix="pgclock-cert-"))
+    work = Path(tempfile.mkdtemp(prefix="rclock-cert-"))
     pem = generate_self_signed_pem(domain, work)
     if not pem:
         return None
-    return work / "pg-redirect-self.crt", work / "pg-redirect-self.key"
+    return work / "r-redirect-self.crt", work / "r-redirect-self.key"
 
 
 def transfer(
@@ -205,7 +205,7 @@ def transfer(
     place), ``copied``, ``replaced`` (another certificate of the same domain was used),
     ``self_signed`` and ``expired``.
     """
-    certs_root = certs_root or PASARGUARD_DATA / "certs"
+    certs_root = certs_root or REBECCA_DATA / "certs"
     upload_roots = [r for r in upload_roots if r]
     report: dict[str, list[str]] = {
         "ok": [], "copied": [], "replaced": [], "self_signed": [], "expired": [],
@@ -250,7 +250,7 @@ def transfer(
             log(f"Certificate for {domain} is missing and no stand-in could be made")
             continue
         inside = all(
-            p.startswith("/var/lib/pasarguard/") and _on_host(p).is_file() for p in ref
+            p.startswith("/var/lib/rebecca/") and _on_host(p).is_file() for p in ref
         )
         if inside and kind == "copied" and pair[0].resolve() == _on_host(ref[0]).resolve():
             note("ok", domain)

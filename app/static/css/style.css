@@ -1,14 +1,14 @@
 :root {
   /* Clean modern dark — readable for beginners */
-  --pg-bg: 220 16% 7%;
-  --pg-card: 220 14% 11%;
-  --pg-accent: 220 12% 16%;
-  --pg-border: 220 10% 22%;
-  --pg-primary: 210 90% 52%;
-  --pg-orange: 24 95% 53%;
-  --pg-destructive: 0 72% 51%;
-  --pg-success: 152 60% 40%;
-  --pg-warning: 38 92% 50%;
+  --r-bg: 220 16% 7%;
+  --r-card: 220 14% 11%;
+  --r-accent: 220 12% 16%;
+  --r-border: 220 10% 22%;
+  --r-primary: 210 90% 52%;
+  --r-orange: 24 95% 53%;
+  --r-destructive: 0 72% 51%;
+  --r-success: 152 60% 40%;
+  --r-warning: 38 92% 50%;
 
   --radius: 14px;
   --radius-sm: 10px;
@@ -22,9 +22,9 @@
   --space-6: 24px;
   --space-7: 28px;
 
-  --bg: hsl(var(--pg-bg));
-  --bg-card: hsl(var(--pg-card));
-  --bg-elevated: hsl(var(--pg-accent));
+  --bg: hsl(var(--r-bg));
+  --bg-card: hsl(var(--r-card));
+  --bg-elevated: hsl(var(--r-accent));
   /* Neutral chrome — same soft edge as .steps */
   --border: hsla(220, 10%, 48%, 0.28);
   --border-soft: hsla(220, 10%, 48%, 0.28);
@@ -32,10 +32,10 @@
   --text: hsl(0 0% 98%);
   --text-muted: hsl(220 8% 68%);
   --text-dim: hsl(220 6% 48%);
-  --primary: hsl(var(--pg-primary));
+  --primary: hsl(var(--r-primary));
   --primary-hover: hsl(210 90% 46%);
-  --primary-glow: hsla(var(--pg-primary), 0.22);
-  --primary-soft: hsla(var(--pg-primary), 0.1);
+  --primary-glow: hsla(var(--r-primary), 0.22);
+  --primary-soft: hsla(var(--r-primary), 0.1);
   --orange: hsl(38 92% 55%);
   --success: hsl(152 62% 48%);
   /* Colored alerts: vivid border + text, same-hue fill (more transparent) */
@@ -95,7 +95,6 @@ html[lang="fa"] {
 html[lang="fa"] body {
   letter-spacing: 0;
 }
-
 
 .app {
   position: relative;
@@ -528,12 +527,6 @@ html[lang="fa"] .step-label {
   gap: 4px;
 }
 
-.cred-hint-box {
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--bg-card);
-}
-
 .install-cmd-row {
   display: flex;
   align-items: stretch;
@@ -558,7 +551,6 @@ html[lang="fa"] .step-label {
   word-break: break-all;
   white-space: pre-wrap;
 }
-
 
 .sub-yes { color: var(--success); }
 .sub-no { color: var(--warning); }
@@ -692,27 +684,6 @@ button.db-card {
   box-shadow: 0 0 0 3px var(--primary-glow);
 }
 
-.db-credentials {
-  margin: 20px 0;
-}
-
-.cred-hint-box p {
-  margin: 0 0 10px;
-  font-size: 0.9rem;
-  color: var(--text-muted);
-}
-
-.db-cred-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px 16px;
-  margin-top: 14px;
-}
-
-.db-cred-grid .span-2 {
-  grid-column: 1 / -1;
-}
-
 .password-field {
   position: relative;
 }
@@ -722,28 +693,7 @@ button.db-card {
   padding-right: 44px;
 }
 
-.pwd-toggle {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 1.1rem;
-  line-height: 1;
-  padding: 4px 6px;
-}
-
-.pwd-toggle:hover {
-  color: var(--text);
-}
-
 @media (max-width: 640px) {
-  .db-cred-grid {
-    grid-template-columns: 1fr;
-  }
 }
 
 /* Upload */
@@ -922,7 +872,7 @@ button.db-card {
 
 /* Neutral content surfaces share .steps border; colored alerts override below */
 .info-box, .option-card, .summary-card, .welcome-card, .progress-panel, .steps,
-.detected-db-card, .cred-hint-box, .install-cmd-card, .install-cmd-box,
+.detected-db-card, .install-cmd-card, .install-cmd-box,
 .check-item, .upload-slot, .log-terminal, .log-box, .modal-card,
 .result-card {
   border-color: var(--border-soft);
@@ -945,7 +895,6 @@ button.db-card {
 .detected-db-card,
 .db-info-card,
 .upload-resource-card,
-.cred-hint-box,
 .post-success-tips,
 .block-msg {
   margin-top: var(--space-4);
@@ -973,7 +922,6 @@ button.db-card {
 .info-box,
 .option-card,
 .summary-card,
-.cred-hint-box,
 .detected-db-card {
   border: 1px solid var(--border-soft);
   border-radius: var(--radius);
@@ -1398,8 +1346,8 @@ a.btn-github-star:hover {
 
 .btn-panel-enter,
 a.btn-panel-enter {
-  border: 1px solid hsla(var(--pg-primary), 0.45);
-  background: hsla(var(--pg-primary), 0.16);
+  border: 1px solid hsla(var(--r-primary), 0.45);
+  background: hsla(var(--r-primary), 0.16);
   color: hsl(210 90% 68%);
 }
 
@@ -1407,8 +1355,8 @@ a.btn-panel-enter {
 a.btn-panel-enter:hover,
 .btn-panel-enter:focus,
 a.btn-panel-enter:focus {
-  background: hsla(var(--pg-primary), 0.24);
-  border-color: hsla(var(--pg-primary), 0.65);
+  background: hsla(var(--r-primary), 0.24);
+  border-color: hsla(var(--r-primary), 0.65);
   color: hsl(210 90% 74%);
   box-shadow: none;
   transform: none;
@@ -1616,17 +1564,6 @@ a.btn-panel-enter:focus {
   margin-right: auto;
 }
 
-.post-migrate-tip {
-  padding: 14px 16px;
-  background: var(--primary-soft);
-  border: 1px solid var(--info-border);
-  border-radius: var(--radius-sm);
-  color: var(--text);
-  font-size: 0.9rem;
-  line-height: 1.65;
-  margin-bottom: 20px;
-}
-
 .post-migrate-title {
   font-size: 0.95rem;
   font-weight: 600;
@@ -1692,47 +1629,8 @@ a.btn-panel-enter:focus {
   text-align: right;
 }
 
-.incomplete-transfer-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: 10px;
-}
-
-.incomplete-transfer-card {
-  padding: 12px 14px;
-  min-width: 0;
-  overflow: hidden;
-  background: var(--bg-elevated);
-  border: 1px solid rgba(245, 158, 11, 0.35);
-  border-radius: var(--radius-sm);
-  text-align: right;
-}
-
-.incomplete-transfer-card .itc-name {
-  font-weight: 600;
-  font-size: 0.85rem;
-  margin-bottom: 6px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 100%;
-}
-
-.incomplete-transfer-card .itc-stat {
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  line-height: 1.5;
-}
-
-.incomplete-transfer-card .itc-missing {
-  color: var(--warning);
-  font-weight: 500;
-}
-
 [dir="ltr"] .post-migrate,
-[dir="ltr"] .post-migrate-title,
-[dir="ltr"] .incomplete-transfer-card {
+[dir="ltr"] .post-migrate-title{
   text-align: left;
 }
 
@@ -1986,10 +1884,6 @@ a.btn-panel-enter:focus {
   margin-bottom: 12px;
 }
 
-.db-cred-single {
-  grid-template-columns: 1fr;
-}
-
 .btn-copy {
   flex-shrink: 0;
   padding: 8px 14px;
@@ -2023,21 +1917,6 @@ a.btn-panel-enter:focus {
   color: hsl(0 80% 70%);
 }
 
-.pwd-candidates {
-  margin: 14px 0 18px;
-  padding: 14px 16px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-
-.pwd-candidates-title {
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  margin-bottom: 12px;
-}
-
 .pwd-field-row {
   padding: 12px 0;
   border-bottom: 1px solid var(--border);
@@ -2048,30 +1927,6 @@ a.btn-panel-enter:focus {
 .pwd-field-row.confirmed .pwd-field-input {
   border-color: rgba(16, 185, 129, 0.45);
   background: rgba(16, 185, 129, 0.06);
-}
-
-.pwd-field-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-  flex-wrap: wrap;
-}
-
-.pwd-migration-badge {
-  font-size: 0.65rem;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--primary-soft);
-  color: var(--primary);
-  border: 1px solid var(--info-border);
-}
-
-.pwd-field-controls {
-  display: flex;
-  gap: 8px;
-  align-items: stretch;
 }
 
 .pwd-field-input {
@@ -2126,17 +1981,6 @@ a.btn-panel-enter:focus {
   cursor: default;
 }
 
-.pwd-field-hint {
-  margin-top: 10px;
-}
-
-.pwd-candidate-key {
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  color: var(--text-dim);
-  font-weight: 600;
-}
-
 .env-summary-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2149,7 +1993,7 @@ a.btn-panel-enter:focus {
   display: block;
 }
 
-/* Specs grid (installed PasarGuard) — bordered soft tiles */
+/* Specs grid (installed Rebecca) — bordered soft tiles */
 .specs-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2197,28 +2041,28 @@ a.btn-panel-enter:focus {
   opacity: 0.9;
 }
 
-#pgInstalledCard .specs-item {
+#rInstalledCard .specs-item {
   background: hsla(0, 0%, 100%, 0.06);
   border-color: hsla(0, 0%, 100%, 0.18);
 }
-#pgInstalledCard .specs-label,
-#pgInstalledCard .specs-value,
-#pgInstalledCard code.specs-value,
-#pgInstalledCard a.specs-value {
+#rInstalledCard .specs-label,
+#rInstalledCard .specs-value,
+#rInstalledCard code.specs-value,
+#rInstalledCard a.specs-value {
   color: var(--text);
 }
 
-#pgInstalledActions {
+#rInstalledActions {
   margin-top: 18px;
 }
 
-.welcome-pg-status {
+.welcome-r-status {
   margin-top: 16px;
   margin-bottom: 0;
   text-align: center;
 }
-.welcome-pg-status.success-card,
-.welcome-pg-status.warning-card {
+.welcome-r-status.success-card,
+.welcome-r-status.warning-card {
   color: var(--text);
   text-align: center;
 }
@@ -2237,7 +2081,6 @@ a.btn-panel-enter:focus {
   .header h1 { font-size: 1.2rem; }
   .choice-card-lg { padding: 16px 14px; }
   .modal-card { width: min(100%, 440px); }
-  .db-cred-grid { grid-template-columns: 1fr; }
   .upload-mode-tabs { flex-wrap: wrap; }
   .result-card .btn-lg { width: 100%; max-width: 100%; }
   .uninstall-card .btn { width: 100%; }
@@ -2287,7 +2130,6 @@ a.btn-panel-enter:focus {
   .env-summary-grid { grid-template-columns: 1fr; }
   .specs-grid { grid-template-columns: 1fr; }
   .db-grid { grid-template-columns: 1fr; }
-  .incomplete-transfer-grid { grid-template-columns: 1fr; }
   .steps {
     padding: 12px 6px 10px;
     flex-wrap: nowrap;
@@ -2306,7 +2148,6 @@ a.btn-panel-enter:focus {
   .app { padding-left: 12px; padding-right: 12px; }
   .install-cmd-row { flex-direction: column; align-items: stretch; }
   .install-cmd-row .btn-copy { width: 100%; }
-  .pwd-field-controls { flex-direction: column; }
   .btn-confirm-pwd { width: 100%; }
   .actions, .actions-wrap {
     flex-direction: column;
@@ -2405,7 +2246,7 @@ a.btn-panel-enter:focus {
   border-radius: 14px;
   background: var(--primary-soft);
   color: var(--primary);
-  border: 1px solid hsla(var(--pg-primary), 0.45);
+  border: 1px solid hsla(var(--r-primary), 0.45);
   margin-bottom: 8px;
   flex-shrink: 0;
   line-height: 0;
@@ -2512,7 +2353,7 @@ a.btn-panel-enter:focus {
 }
 .uninstall-err.hidden { display: none; }
 .btn-danger-solid {
-  background: hsl(var(--pg-destructive)) !important;
+  background: hsl(var(--r-destructive)) !important;
   color: hsl(0 0% 98%) !important;
   border: none !important;
   font-family: var(--font);
@@ -2541,7 +2382,6 @@ a.btn-panel-enter:focus {
   border-radius: var(--radius);
   background: hsl(240 2% 9%);
 }
-
 
 /* Thin scrollbars */
 * {
@@ -2722,13 +2562,13 @@ a.btn-panel-enter:focus {
 .section-title:first-child {
   margin-top: 12px;
 }
-#pgInstallGuide .info-box {
+#rInstallGuide .info-box {
   margin-bottom: 8px;
 }
-#pgInstallGuide .section-title {
+#rInstallGuide .section-title {
   margin-top: 28px;
 }
-#pgInstallGuide #pgGuideIntro + .section-title {
+#rInstallGuide #rGuideIntro + .section-title {
   margin-top: 20px;
 }
 .install-cmd-list {
@@ -2775,39 +2615,38 @@ a.btn-panel-enter:focus {
 .guide-steps li:last-child { margin-bottom: 0; }
 
 /* Label → box → caption under command rows in guide */
-#pgInstallGuide .form-group > label {
+#rInstallGuide .form-group > label {
   margin-bottom: 12px;
 }
-#pgInstallGuide .form-group > .install-cmd-row {
+#rInstallGuide .form-group > .install-cmd-row {
   margin-top: 0;
   margin-bottom: 0;
 }
-#pgInstallGuide .form-group > .install-cmd-row + .desc-sm {
+#rInstallGuide .form-group > .install-cmd-row + .desc-sm {
   margin-top: 12px;
   margin-bottom: 0;
 }
 
 /* Tip text above copyable path / command boxes */
-.info-box > p + .install-cmd-row,
-.cred-hint-box > p + .install-cmd-row {
+.info-box > p + .install-cmd-row{
   margin-top: 12px;
 }
 .info-box > p:last-of-type {
   margin-bottom: 0;
 }
-#pgInstalledCard > h3 {
+#rInstalledCard > h3 {
   margin-bottom: 8px;
 }
-#pgInstalledCard > .desc-sm {
+#rInstalledCard > .desc-sm {
   margin-top: 0;
   margin-bottom: 14px;
 }
-#pgInstalledCard > .specs-grid {
+#rInstalledCard > .specs-grid {
   margin-top: 4px;
   margin-bottom: 8px;
 }
 
-#pgDocsBox {
+#rDocsBox {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2815,7 +2654,7 @@ a.btn-panel-enter:focus {
   margin-top: 20px;
   min-width: 0;
 }
-#pgDocsBox a {
+#rDocsBox a {
   color: var(--primary);
   max-width: min(100%, 280px);
   overflow: hidden;
@@ -2942,7 +2781,6 @@ html[dir="rtl"] #certbotPrereqWarn ul {
   padding: 0 !important;
   border: none !important;
 }
-
 
 /* ── Restore: options — iOS toggle switch ──────────────────────── */
 .restore-options {
@@ -3136,17 +2974,4 @@ html[dir="rtl"] .ios-toggle input:checked ~ .ios-toggle-track .ios-toggle-thumb 
   color: hsla(38, 92%, 55%, 1);
   font-size: 0.85rem;
   font-weight: 500;
-}
-
-
-.owner-guide-box .owner-guide-steps {
-  margin: 0.75rem 0 1rem;
-  padding-inline-start: 1.25rem;
-}
-.owner-guide-box .owner-guide-steps li {
-  margin: 0.35rem 0;
-  line-height: 1.45;
-}
-.owner-guide-box .install-cmd-row {
-  margin-top: 0.5rem;
 }

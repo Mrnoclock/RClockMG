@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from app.config import BACKUP_SETTINGS_FILE, TELEGRAM_BOT_MAX_BYTES
 
 _LOCK = threading.RLock()
-log = logging.getLogger("pgclockmg.backup_settings")
+log = logging.getLogger("rclockmg.backup_settings")
 
 # Hours (0.5 = 30 minutes). Stored as interval_hours for backward compatibility.
 SCHEDULE_INTERVALS = (0.5, 1, 2, 3, 6, 8, 12, 24)
@@ -52,7 +52,7 @@ _TIMEZONE_ALIASES = {
 }
 
 DEFAULT_TELEGRAM_CAPTION = (
-    "PGClockMG backup\n"
+    "RClockMG backup\n"
     "Date: {date}\n"
     "Size: {size}\n"
     "DB: {db_type}\n"

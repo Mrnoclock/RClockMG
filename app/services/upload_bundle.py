@@ -16,9 +16,9 @@ from app.services.archive_guard import (
     safe_extract_zip_file,
     safe_upload_name,
 )
-from app.services.backup_analyzer import analyze_upload_directory, resolve_extract_root
+from app.services.backup_analyzer import analyze_upload_directory
 from app.services.backup_crypt import is_encrypted
-from app.services.panel_import import IMPORTERS
+from app.services.detect_upload import CUT_OFF
 from app.services.upload_requirements import get_upload_requirements
 
 BUNDLES_ROOT = UPLOAD_DIR / "bundles"
@@ -83,7 +83,7 @@ def _validate_slot_file(
     # Prefer accept list from upload requirements when panel is known
     if panel_id:
         try:
-            reqs = get_upload_requirements(panel_id, source_db)
+            reqs = get_upload_requirements(panel_id)
             for s in reqs.get("slots") or []:
                 if s.get("id") == slot:
                     allowed = [a.lower() for a in (s.get("accept") or [])]
@@ -119,7 +119,6 @@ def save_bundle_slot(
     filename: str,
     panel_id: str | None = None,
     source_db: str | None = None,
-    marzban_mode: str | None = None,
     *,
     allow_large: bool = False,
 ) -> dict:
@@ -136,7 +135,7 @@ def save_bundle_slot(
     cleanup_tmp = False
     cleanup_path: Path | None = None
     if isinstance(src_path, (bytes, bytearray)):
-        tmp_dir = Path(tempfile.mkdtemp(prefix="pg-bundle-slot-"))
+        tmp_dir = Path(tempfile.mkdtemp(prefix="r-bundle-slot-"))
         src_tmp = tmp_dir / safe_upload_name(filename)
         src_tmp.write_bytes(bytes(src_path))
         src_path = src_tmp
@@ -188,10 +187,8 @@ def save_bundle_slot(
         if slot in ("bundle_zip", "database", "certs", "templates"):
             # Preserve zip-extract failures (zip slip / bomb) — do not overwrite ok.
             extract_failed = slot_meta.get("ok") is False and bool(slot_meta.get("error"))
-            from app.services.secret_vault import bundle_scope
             analysis = analyze_upload_directory(
                 sdir,
-                vault_scope=bundle_scope(bundle_id) if slot in ("bundle_zip", "database") else None,
             )
             slot_meta["analysis"] = analysis
             if extract_failed:
@@ -199,9 +196,8 @@ def save_bundle_slot(
             elif slot == "bundle_zip":
                 slot_meta["ok"] = analysis.get("backup_ok", False)
             elif slot == "database":
-                slot_meta["ok"] = _database_slot_ok(
-                    dest, analysis, source_db=source_db, panel_id=panel_id,
-                )
+                # What else the panel needs has a slot of its own.
+                slot_meta["ok"] = bool(analysis.get("database")) and CUT_OFF not in analysis["missing"]
             else:
                 slot_meta["ok"] = dest.exists()
             if slot == "bundle_zip" and not slot_meta["ok"]:
@@ -210,24 +206,6 @@ def save_bundle_slot(
                 )
         elif slot == "env":
             slot_meta["ok"] = dest.exists()
-            text = dest.read_text(encoding="utf-8", errors="ignore")
-            slot_meta["has_mysql_password"] = "MYSQL_ROOT_PASSWORD" in text or "MYSQL_PASSWORD" in text
-            # Separate-file uploads: put env secrets in the vault so autofill/autopass work
-            # without putting plaintext back on broad analysis APIs.
-            try:
-                from app.services import secret_vault
-                from app.services.env_migration import extract_env_password_candidates
-
-                # SQLite has no DB password — never seed vault/UI from leftover keys.
-                if (source_db or "").lower() != "sqlite":
-                    cands = extract_env_password_candidates(text, source_db)
-                    if cands:
-                        secret_vault.put_candidates(
-                            secret_vault.bundle_scope(bundle_id), cands, db_type=source_db,
-                        )
-                        slot_meta["password_candidate_keys"] = [c["key"] for c in cands]
-            except Exception:
-                pass
         elif slot == "xray_config":
             slot_meta["ok"] = dest.exists() and dest.suffix.lower() == ".json"
         else:
@@ -237,12 +215,11 @@ def save_bundle_slot(
         manifest["slots"][slot] = slot_meta
         manifest["panel_id"] = panel_id
         manifest["source_db"] = source_db
-        manifest["marzban_mode"] = marzban_mode
         if effective_large:
             manifest["allow_large_upload"] = True
         _save_manifest(bundle_id, manifest)
 
-        status = validate_bundle(bundle_id, panel_id, source_db, marzban_mode)
+        status = validate_bundle(bundle_id, panel_id, source_db)
         return {
             "ok": slot_meta.get("ok", False),
             "bundle_id": bundle_id,
@@ -301,42 +278,19 @@ def _bundle_zip_problem(filename: str, analysis: dict, *, extract_error: str | N
     }
 
 
-def _database_slot_ok(
-    dest: Path,
-    analysis: dict,
-    *,
-    source_db: str | None,
-    panel_id: str | None,
-) -> bool:
-    """Mark database slot complete for an uploaded database file."""
-    if not dest.exists():
-        return False
-    ext = dest.suffix.lower()
-    cats = analysis.get("categories") or {}
-    if panel_id in IMPORTERS or analysis.get("panel_hint") in IMPORTERS:
-        return bool(analysis.get("backup_ok"))
-    if source_db == "sqlite":
-        return cats.get("database_sqlite", 0) > 0 or ext in (".sqlite3", ".db")
-    if source_db in ("mysql", "mariadb"):
-        return cats.get("database_sql", 0) > 0 or ext in (".sql", ".gz")
-    return True
-
-
 def validate_bundle(
     bundle_id: str,
     panel_id: str | None = None,
     source_db: str | None = None,
-    marzban_mode: str | None = None,
 ) -> dict:
     manifest = _load_manifest(bundle_id)
     panel_id = panel_id or manifest.get("panel_id")
     source_db = source_db or manifest.get("source_db")
-    marzban_mode = marzban_mode or manifest.get("marzban_mode")
 
     if not panel_id:
         return {"ok": False, "complete": False, "slots": [], "missing": [], "mode": "unknown"}
 
-    reqs = get_upload_requirements(panel_id, source_db, marzban_mode)
+    reqs = get_upload_requirements(panel_id)
     if reqs["upload_mode"] == "none":
         return {"ok": True, "complete": True, "slots": [], "missing": [], "mode": "none", "upload_mode": "none"}
 
@@ -395,29 +349,6 @@ def validate_bundle(
     if db_meta:
         analysis = db_meta.get("analysis")
 
-    # Enrich scrubbed analysis with env-slot password metadata (values stay in vault).
-    # Never attach password candidates for sqlite sources — SQLite has no DB password.
-    env_meta = manifest["slots"].get("env")
-    analysis_db = (analysis or {}).get("detected_source_db") or source_db
-    if (
-        (analysis_db or "").lower() != "sqlite"
-        and env_meta
-        and env_meta.get("ok")
-        and env_meta.get("password_candidate_keys")
-    ):
-        from app.services import secret_vault
-        from app.services.env_migration import public_password_candidates
-
-        held = secret_vault.get_candidates(secret_vault.bundle_scope(bundle_id) or "")
-        if held:
-            public_cands = public_password_candidates(held)
-            if analysis is None:
-                analysis = {}
-            else:
-                analysis = dict(analysis)
-            analysis["password_candidates"] = public_cands
-            analysis["mysql_password_found"] = True
-
     return {
         "ok": complete,
         "complete": complete,
@@ -442,7 +373,6 @@ def get_bundle_status(bundle_id: str) -> dict | None:
         bundle_id,
         manifest.get("panel_id"),
         manifest.get("source_db"),
-        manifest.get("marzban_mode"),
     )
 
 
@@ -462,9 +392,7 @@ def prepare_bundle_workspace(bundle_id: str) -> Path:
     zip_slot = manifest["slots"].get("bundle_zip")
     if zip_slot and zip_slot.get("ok"):
         sdir = _slot_dir(bundle_id, "bundle_zip")
-        # Importers look for .env, configs and certificates anywhere in the archive.
-        hint = (zip_slot.get("analysis") or {}).get("panel_hint")
-        root = sdir / "extracted" if hint in IMPORTERS else resolve_extract_root(sdir)
+        root = sdir / "extracted"  # importers look for .env, configs and certificates anywhere in it
         for p in root.rglob("*"):
             if p.is_file():
                 rel = p.relative_to(root)

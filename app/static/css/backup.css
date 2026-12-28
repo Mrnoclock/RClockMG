@@ -606,7 +606,7 @@
   transform: translateY(-1px);
 }
 
-.backup-pg-actions {
+.backup-r-actions {
   margin-top: 14px;
   display: flex;
   flex-direction: column;
@@ -1120,12 +1120,12 @@ html[dir="rtl"] .backup-app .specs-item .specs-value[dir="ltr"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-.backup-pg-specs {
+.backup-r-specs {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-top: 12px;
 }
 
-#dashPgSpecs .specs-value {
+#dashRSpecs .specs-value {
   white-space: normal;
   overflow: visible;
   text-overflow: unset;
@@ -1133,8 +1133,8 @@ html[dir="rtl"] .backup-app .specs-item .specs-value[dir="ltr"] {
   word-break: break-word;
 }
 
-/* PasarGuard status card — same neutral info-box look as other dash cards */
-#dashPgCard.backup-pg-card {
+/* Rebecca status card — same neutral info-box look as other dash cards */
+#dashRCard.backup-r-card {
   text-align: start !important;
   margin-top: 0 !important;
   margin-bottom: 0 !important;
@@ -1144,33 +1144,33 @@ html[dir="rtl"] .backup-app .specs-item .specs-value[dir="ltr"] {
   justify-content: flex-start;
 }
 
-#dashPgCard .backup-pg-specs {
+#dashRCard .backup-r-specs {
   margin-top: 0;
 }
 
-#dashPgCard .backup-section-head {
+#dashRCard .backup-section-head {
   justify-content: flex-start;
   align-items: center;
   text-align: start !important;
 }
 
-#dashPgCard .backup-section-head-body,
-#dashPgCard .backup-section-head h3,
-#dashPgCard .backup-section-head .desc-sm,
-#dashPgCard #dashPgTitle,
-#dashPgCard #dashPgSub {
+#dashRCard .backup-section-head-body,
+#dashRCard .backup-section-head h3,
+#dashRCard .backup-section-head .desc-sm,
+#dashRCard #dashRTitle,
+#dashRCard #dashRSub {
   text-align: start !important;
   margin-inline: 0;
   width: 100%;
 }
 
-#dashPgCard .backup-section-head h3 {
+#dashRCard .backup-section-head h3 {
   margin: 0;
   font-size: 1rem;
   line-height: 1.35;
 }
 
-#dashPgCard .backup-section-head .desc-sm {
+#dashRCard .backup-section-head .desc-sm {
   margin: 2px 0 0;
 }
 
@@ -1816,7 +1816,7 @@ html[dir="rtl"] .backup-stream-steps {
 
 .backup-select-menu li.is-active,
 .backup-select-menu li[aria-selected="true"] {
-  background: hsla(var(--pg-primary), 0.16);
+  background: hsla(var(--r-primary), 0.16);
   color: var(--primary);
   font-weight: 600;
 }

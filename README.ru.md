@@ -1,35 +1,38 @@
 <p align="center">
-  <img src="./preview.png" alt="PGClockMG" width="720" />
+  <img src="./preview.png" alt="RClockMG" width="720" />
 </p>
 
-<h1 align="center">PGClockMG</h1>
+<h1 align="center">RClockMG</h1>
 
-<p align="center">Миграция на PasarGuard, смена базы данных, восстановление и автоматические бэкапы</p>
+<p align="center">Миграция на Rebecca, смена базы данных, восстановление и автоматические бэкапы</p>
 
 <p align="center">
-  <a href="https://github.com/Mrclocks/PGClockMG/releases/latest"><img src="https://img.shields.io/badge/version-6.0.1-2f6bff?style=flat-square" alt="v6.0.1" /></a>
-  <img src="https://img.shields.io/badge/PasarGuard-5.6%20%7C%206-22c3e6?style=flat-square" alt="PasarGuard 5.6 | 6" />
+  <a href="https://github.com/Mrnoclock/RClockMG/releases/latest"><img src="https://img.shields.io/badge/version-26.0.0-2f6bff?style=flat-square" alt="v26.0.0" /></a>
   <img src="https://img.shields.io/badge/Ubuntu%20%7C%20Debian-555?style=flat-square" alt="Ubuntu | Debian" />
 </p>
 
 <p align="center"><a href="README.md">فارسی</a> · <a href="README.en.md">English</a> · <b>Русский</b></p>
 
-> ⚠️ Перед миграцией или восстановлением сделайте полный бэкап. Сам PasarGuard должен быть уже установлен на сервере.
+> ⚠️ Перед миграцией или восстановлением сделайте полный бэкап. Сам [Rebecca](https://github.com/rebeccapanel/Rebecca) должен быть уже установлен на сервере.
 
 ## ✨ Два отдельных инструмента
 
 | Инструмент | Назначение | Порт |
 |---|---|---|
-| 🧭 **PGClockMG** | Мастер миграции, восстановления и смены базы | `7000` |
-| 💾 **PGClockBackup** | Панель автоматических бэкапов | `7001` |
+| 🧭 **RClockMG** | Мастер миграции, восстановления и смены базы | `7000` |
+| 💾 **RClockBackup** | Панель автоматических бэкапов | `7001` |
 
 Каждый устанавливается и удаляется отдельно и не затрагивает другой.
 
 ## 📥 Установка и обновление
 
+Запустите на сервере:
+
 ```bash
-sudo bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh?v='$(date +%s))"
+sudo bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh?v='$(date +%s))"
 ```
+
+📦 Скачать последнюю версию: [Releases](https://github.com/Mrnoclock/RClockMG/releases/latest). Распакуйте на сервере и запустите в папке `sudo bash install.sh`.
 
 Выберите в меню **1** (мастер) или **2** (панель бэкапов). В конце будут показаны адрес и токен для входа. Удаление и управление редиректом находятся в том же меню.
 
@@ -38,10 +41,10 @@ sudo bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrclocks/PGClockMG
 
 ```bash
 # Мастер
-sudo PG_MIGRATOR_ACTION=install-wizard PG_MIGRATOR_PORT=7000 bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh?v='$(date +%s))"
+sudo R_MIGRATOR_ACTION=install-wizard R_MIGRATOR_PORT=7000 bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh?v='$(date +%s))"
 
 # Панель бэкапов
-sudo PG_MIGRATOR_ACTION=install-backup PG_BACKUP_PORT=7001 bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh?v='$(date +%s))"
+sudo R_MIGRATOR_ACTION=install-backup R_BACKUP_PORT=7001 bash -c "$(curl -fsSL 'https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh?v='$(date +%s))"
 ```
 
 </details>
@@ -52,15 +55,16 @@ sudo PG_MIGRATOR_ACTION=install-backup PG_BACKUP_PORT=7001 bash -c "$(curl -fsSL
 
 | Возможность | Поддержка |
 |---|---|
-| 🔄 Миграция | Marzban · 3x-ui · Hiddify |
-| 🧪 Экспериментальная миграция | S-UI · Marzneshin · Rebecca · Remnawave |
-| 🗄️ Восстановление и смена базы | SQLite · MySQL · MariaDB · PostgreSQL · TimescaleDB (в любом направлении) |
+| 🔄 Миграция на Rebecca | PasarGuard · Marzban · 3x-ui · Hiddify |
+| 🧪 Экспериментальная миграция | S-UI · Marzneshin · Remnawave |
+| 🗄️ Восстановление и смена базы | Восстановление: SQLite · MySQL · MariaDB; смена: SQLite на MySQL или MariaDB и обратно |
 | 📁 Входной файл | `zip` · `tar.gz` · `sql` · `db` · `json` |
 
 - 🔗 Старые ссылки подписки продолжают работать и проверяются после завершения
 - 👥 Трафик, лимиты, срок действия и данные подключения сохраняются
 - 🔐 SSL-сертификаты тоже переносятся
 - ↩️ При ошибке сервер автоматически возвращается к прежнему состоянию
+- 🖥️ Узлы переносятся выключенными; на каждый сервер узла нужно установить [rebecca-node](https://github.com/rebeccapanel/rebecca-node)
 
 ## 💾 Панель бэкапов
 
@@ -73,14 +77,15 @@ sudo PG_MIGRATOR_ACTION=install-backup PG_BACKUP_PORT=7001 bash -c "$(curl -fsSL
 ## 🛠️ Полезные команды
 
 ```bash
-cat /opt/pg-migrator/.access_token              # токен мастера
-cat /opt/pg-backup/backup_panel/.setup_token    # токен первого входа в панель бэкапов
-journalctl -u pg-migrator -f                    # лог мастера
-journalctl -u pg-backup -f                      # лог панели бэкапов
+cat /opt/r-migrator/.access_token              # токен мастера
+cat /opt/r-backup/backup_panel/.setup_token    # токен первого входа в панель бэкапов
+journalctl -u r-migrator -f                    # лог мастера
+journalctl -u r-backup -f                      # лог панели бэкапов
 ```
 
-Изменения каждой версии — в [Releases](https://github.com/Mrclocks/PGClockMG/releases).
 
 ---
 
-**© 2026 Mrclocks** — Все права защищены · [`LICENSE`](LICENSE)
+**© 2026 Mrnoclock** — Все права защищены · [`LICENSE`](LICENSE)
+
+На основе [RClockMG by Mrnoclock](https://github.com/Mrnoclock/RClockMG)

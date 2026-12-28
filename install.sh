@@ -1,74 +1,74 @@
 #!/usr/bin/env bash
 #
-# PGClockMG — PasarGuard restore & migration wizard
+# RClockMG — Rebecca restore & migration wizard
 #
 # Usage:
-#   sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh)"
+#   sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh)"
 #
-# Interactive menu: install/uninstall PGClockMG or PGClockBackup / redirect / exit.
+# Interactive menu: install/uninstall RClockMG or RClockBackup / redirect / exit.
 #
 # Non-interactive:
-#   PG_MIGRATOR_ACTION=install|install-wizard|install-backup|
+#   R_MIGRATOR_ACTION=install|install-wizard|install-backup|
 #                      uninstall|uninstall-wizard|uninstall-backup|
 #                      redirect-restart|menu   (or pass as argv[1])
-#   PG_MIGRATOR_PORT=<port>       wizard port, no question asked
-#   PG_BACKUP_PORT=<port>         backup panel port, no question asked
-#   PG_MIGRATOR_YES=1             answer every confirmation with yes
-#   PG_MIGRATOR_INSTALL_LIB=1     source the helpers only (used by the test suite)
+#   R_MIGRATOR_PORT=<port>       wizard port, no question asked
+#   R_BACKUP_PORT=<port>         backup panel port, no question asked
+#   R_MIGRATOR_YES=1             answer every confirmation with yes
+#   R_MIGRATOR_INSTALL_LIB=1     source the helpers only (used by the test suite)
 #
-# The test suite also redirects the paths it inspects with PG_MIGRATOR_INSTALL_DIR,
-# PG_BACKUP_INSTALL_DIR, PG_MIGRATOR_SYSTEMD_DIR, PG_MIGRATOR_PASARGUARD_DIR and
-# PG_MIGRATOR_REDIRECT_DIR.
+# The test suite also redirects the paths it inspects with R_MIGRATOR_INSTALL_DIR,
+# R_BACKUP_INSTALL_DIR, R_MIGRATOR_SYSTEMD_DIR, R_MIGRATOR_REBECCA_DIR and
+# R_MIGRATOR_REDIRECT_DIR.
 #
 set -eo pipefail
 
-readonly SCRIPT_VERSION="6.0.1"
-readonly INSTALL_DIR="${PG_MIGRATOR_INSTALL_DIR:-/opt/pg-migrator}"
-readonly BACKUP_INSTALL_DIR="${PG_BACKUP_INSTALL_DIR:-/opt/pg-backup}"
-readonly SERVICE_NAME="pg-migrator"
-readonly BACKUP_SERVICE_NAME="pg-backup"
-readonly SYSTEMD_DIR="${PG_MIGRATOR_SYSTEMD_DIR:-/etc/systemd/system}"
-readonly SERVICE_FILE="${SYSTEMD_DIR}/pg-migrator.service"
-readonly BACKUP_SERVICE_FILE="${SYSTEMD_DIR}/pg-backup.service"
+readonly SCRIPT_VERSION="6.0.0"
+readonly INSTALL_DIR="${R_MIGRATOR_INSTALL_DIR:-/opt/r-migrator}"
+readonly BACKUP_INSTALL_DIR="${R_BACKUP_INSTALL_DIR:-/opt/r-backup}"
+readonly SERVICE_NAME="r-migrator"
+readonly BACKUP_SERVICE_NAME="r-backup"
+readonly SYSTEMD_DIR="${R_MIGRATOR_SYSTEMD_DIR:-/etc/systemd/system}"
+readonly SERVICE_FILE="${SYSTEMD_DIR}/r-migrator.service"
+readonly BACKUP_SERVICE_FILE="${SYSTEMD_DIR}/r-backup.service"
 readonly DEFAULT_WEB_PORT=7000
 readonly DEFAULT_BACKUP_PORT=7001
 WEB_PORT="$DEFAULT_WEB_PORT"
 BACKUP_PORT="$DEFAULT_BACKUP_PORT"
 PREVIOUS_WEB_PORT=""
 PREVIOUS_BACKUP_PORT=""
-readonly DEFAULT_REPO="https://github.com/Mrclocks/PGClockMG.git"
-readonly DEFAULT_INSTALL_URL="https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh"
-readonly REEXEC_MARKER="/tmp/.pg-migrator-reexec"
+readonly DEFAULT_REPO="https://github.com/Mrnoclock/RClockMG.git"
+readonly DEFAULT_INSTALL_URL="https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh"
+readonly REEXEC_MARKER="/tmp/.r-migrator-reexec"
 readonly DEFAULT_BRANCH="main"
 
-readonly PASARGUARD_DIR="${PG_MIGRATOR_PASARGUARD_DIR:-/opt/pasarguard}"
-readonly PASARGUARD_ENV="${PASARGUARD_DIR}/.env"
-readonly PASARGUARD_DOCS="https://docs.pasarguard.org/en/panel/installation/"
+readonly REBECCA_DIR="${R_MIGRATOR_REBECCA_DIR:-/opt/rebecca}"
+readonly REBECCA_ENV="${REBECCA_DIR}/.env"
+readonly REBECCA_DOCS="https://github.com/rebeccapanel/Rebecca"
 
-readonly REDIRECT_SERVICE="pg-redirect"
-readonly REDIRECT_SERVICE_FILE="${SYSTEMD_DIR}/pg-redirect.service"
-readonly REDIRECT_CONFIG_DIR="${PG_MIGRATOR_REDIRECT_DIR:-/etc/pg-redirect}"
+readonly REDIRECT_SERVICE="r-redirect"
+readonly REDIRECT_SERVICE_FILE="${SYSTEMD_DIR}/r-redirect.service"
+readonly REDIRECT_CONFIG_DIR="${R_MIGRATOR_REDIRECT_DIR:-/etc/r-redirect}"
 readonly REDIRECT_CONFIG="${REDIRECT_CONFIG_DIR}/config.json"
 readonly REDIRECT_MAPPING="${REDIRECT_CONFIG_DIR}/mapping.json"
 
-if [[ "${PG_MIGRATOR_INSTALL_LIB:-0}" != "1" ]] && [[ ! -t 0 ]] && [[ ! -f "$REEXEC_MARKER" ]]; then
-  tmpfile="$(mktemp /tmp/pg-migrator-install-XXXXXX.sh)"
+if [[ "${R_MIGRATOR_INSTALL_LIB:-0}" != "1" ]] && [[ ! -t 0 ]] && [[ ! -f "$REEXEC_MARKER" ]]; then
+  tmpfile="$(mktemp /tmp/r-migrator-install-XXXXXX.sh)"
   cleanup() { rm -f "$tmpfile" "$REEXEC_MARKER"; }
   trap cleanup EXIT
-  install_url="${PG_MIGRATOR_INSTALL_URL:-$DEFAULT_INSTALL_URL}"
+  install_url="${R_MIGRATOR_INSTALL_URL:-$DEFAULT_INSTALL_URL}"
   curl -fsSL "$install_url" -o "$tmpfile"
   chmod 700 "$tmpfile"
   touch "$REEXEC_MARKER"
-  export PG_MIGRATOR_REPO="${PG_MIGRATOR_REPO:-$DEFAULT_REPO}"
-  export PG_MIGRATOR_FROM_PIPE=1
+  export R_MIGRATOR_REPO="${R_MIGRATOR_REPO:-$DEFAULT_REPO}"
+  export R_MIGRATOR_FROM_PIPE=1
   exec bash "$tmpfile" "$@"
 fi
 
 set -u
 
 # The re-exec copy owns the marker; drop it (and itself) whenever the menu ends.
-if [[ "${PG_MIGRATOR_FROM_PIPE:-0}" == "1" ]]; then
-  trap 'rm -f "$REEXEC_MARKER" 2>/dev/null || true; [[ "$0" != /tmp/pg-migrator-install-*.sh ]] || rm -f "$0"' EXIT
+if [[ "${R_MIGRATOR_FROM_PIPE:-0}" == "1" ]]; then
+  trap 'rm -f "$REEXEC_MARKER" 2>/dev/null || true; [[ "$0" != /tmp/r-migrator-install-*.sh ]] || rm -f "$0"' EXIT
 fi
 
 # Every long-running probe below is wrapped in `timeout`; keep working without it.
@@ -125,7 +125,7 @@ ask_tty() {
 
 confirm() {
   local question="$1" default="${2:-N}" answer hint
-  [[ "${PG_MIGRATOR_YES:-0}" == "1" ]] && return 0
+  [[ "${R_MIGRATOR_YES:-0}" == "1" ]] && return 0
   [[ "$default" == "Y" ]] && hint="[Y/n]" || hint="[y/N]"
   if ! tty_available; then
     [[ "$default" == "Y" ]]
@@ -168,8 +168,6 @@ pause_menu() {
 
 have_systemd() { command -v systemctl >/dev/null 2>&1; }
 docker_available() { command -v docker >/dev/null 2>&1; }
-docker_running()   { timeout 15 docker info >/dev/null 2>&1; }
-compose_available() { docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1; }
 
 unit_active() {
   have_systemd || return 1
@@ -242,10 +240,10 @@ port_owner() {
   printf '%s' "$owner"
 }
 
-# ── PGClockMG / PGClockBackup state ───────────────────────────────────────────
+# ── RClockMG / RClockBackup state ───────────────────────────────────────────
 
-pgclockmg_installed() { [[ -d "$INSTALL_DIR" || -f "$SERVICE_FILE" ]]; }
-pgbackup_installed() { [[ -d "$BACKUP_INSTALL_DIR" || -f "$BACKUP_SERVICE_FILE" ]]; }
+rclockmg_installed() { [[ -d "$INSTALL_DIR" || -f "$SERVICE_FILE" ]]; }
+rbackup_installed() { [[ -d "$BACKUP_INSTALL_DIR" || -f "$BACKUP_SERVICE_FILE" ]]; }
 
 # Port of an existing install, so re-running the installer keeps the user's choice.
 detect_installed_port() {
@@ -282,92 +280,39 @@ read_app_version() {
   fi
 }
 
-# ── PasarGuard state ──────────────────────────────────────────────────────────
+# ── Rebecca state ──────────────────────────────────────────────────────────
 
-pasarguard_installed() { [[ -d "$PASARGUARD_DIR" && -f "$PASARGUARD_ENV" ]]; }
+rebecca_installed() { [[ -d "$REBECCA_DIR" && -f "$REBECCA_ENV" ]]; }
 
-pasarguard_container() {
-  docker_available || return 0
-  timeout 8 docker ps --format '{{.Names}}' 2>/dev/null \
-    | grep -iE 'pasarguard' \
-    | grep -viE 'db|postgres|timescale|mysql|maria|redis|node' \
-    | head -1 || true
+rebecca_running() {
+  unit_active rebecca && return 0
+  docker_available && [[ -n "$(timeout 8 docker ps -q --filter label=com.docker.compose.project=rebecca \
+    --filter label=com.docker.compose.service=rebecca 2>/dev/null)" ]]
 }
 
-pasarguard_compose_db() {
-  local f
-  for f in "${PASARGUARD_DIR}/docker-compose.yml" "${PASARGUARD_DIR}/docker-compose.yaml"; do
-    [[ -f "$f" ]] || continue
-    grep -qiE '^[[:space:]]*image:.*timescale' "$f" && { printf 'timescaledb'; return 0; }
-    grep -qiE '^[[:space:]]*image:.*mariadb' "$f" && { printf 'mariadb'; return 0; }
-    grep -qiE '^[[:space:]]*image:.*(postgres|pgvector)' "$f" && { printf 'postgresql'; return 0; }
-    grep -qiE '^[[:space:]]*image:.*mysql' "$f" && { printf 'mysql'; return 0; }
-  done
-  return 0
+# Mirrors app/services/rebecca_ops.database_of.
+rebecca_db_type() {
+  local flavor url
+  rebecca_installed || return 0
+  flavor="$(env_value "$REBECCA_ENV" "REBECCA_DATABASE_FLAVOR" | tr '[:upper:]' '[:lower:]')"
+  url="$(env_value "$REBECCA_ENV" "SQLALCHEMY_DATABASE_URL" | tr '[:upper:]' '[:lower:]')"
+  case "$url" in
+    ""|sqlite*) printf 'sqlite' ;;
+    mariadb*)   printf 'mariadb' ;;
+    mysql*)     case "$flavor" in mysql|mariadb) printf '%s' "$flavor" ;; *) printf 'mysql' ;; esac ;;
+  esac
 }
 
-# Mirrors app/services/env_migration.detect_db_type_from_env (stamp → URL → compose).
-pasarguard_db_type() {
-  local stamped url low compose
-  pasarguard_installed || return 0
-  stamped="$(env_value "$PASARGUARD_ENV" "PASARGUARD_DB_ENGINE" | tr '[:upper:]' '[:lower:]')"
-  case "$stamped" in
-    sqlite|mysql|mariadb|postgresql|timescaledb) printf '%s' "$stamped"; return 0 ;;
-  esac
-
-  url="$(env_value "$PASARGUARD_ENV" "SQLALCHEMY_DATABASE_URL")"
-  low="$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')"
-  compose="$(pasarguard_compose_db)"
-  case "$low" in
-    *sqlite*)    printf 'sqlite'; return 0 ;;
-    *mariadb*)   printf 'mariadb'; return 0 ;;
-    *timescale*) printf 'timescaledb'; return 0 ;;
-  esac
-  case "$low" in
-    *mysql*|*pymysql*|*asyncmy*)
-      case "$compose" in mysql|mariadb) printf '%s' "$compose" ;; *) printf 'mysql' ;; esac
-      return 0 ;;
-    *postgres*|*asyncpg*)
-      case "$compose" in timescaledb|postgresql) printf '%s' "$compose" ;; *) printf 'postgresql' ;; esac
-      return 0 ;;
-  esac
-  [[ -n "$compose" ]] && printf '%s' "$compose"
-  return 0
-}
-
-# Best effort: image label → image tag → compose file tag.
-pasarguard_version() {
-  local name="${1:-}" img tag v=""
-  if docker_available; then
-    [[ -n "$name" ]] || name="$(pasarguard_container)"
-    if [[ -n "$name" ]]; then
-      v="$(timeout 8 docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$name" 2>/dev/null || true)"
-      [[ "$v" == "<no value>" ]] && v=""
-      if [[ -z "$v" ]]; then
-        img="$(timeout 8 docker inspect -f '{{.Config.Image}}' "$name" 2>/dev/null || true)"
-        tag="${img##*:}"
-        [[ "$tag" == "$img" || "$tag" == */* ]] && tag=""
-        v="$tag"
-      fi
-    fi
-  fi
+rebecca_version() {
+  local v=""
+  v="$(sed -nE 's/.*"tag"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "${REBECCA_DIR}/.binary-release.json" 2>/dev/null | head -1 || true)"
   if [[ -z "$v" ]]; then
-    local f
-    for f in "${PASARGUARD_DIR}/docker-compose.yml" "${PASARGUARD_DIR}/docker-compose.yaml"; do
-      [[ -f "$f" ]] || continue
-      # Only a real ":tag" at the end counts — an untagged image has no version.
-      v="$(grep -iE '^[[:space:]]*image:.*pasarguard' "$f" 2>/dev/null \
-        | head -1 \
-        | grep -oE ':[A-Za-z0-9_.+-]+[[:space:]]*$' \
-        | tr -d '[:space:]' \
-        | sed 's/^://' || true)"
-      [[ -n "$v" ]] && break
-    done
+    v="$(sed -nE 's/^[[:space:]]*image:.*rebecca:([A-Za-z0-9_.+-]+).*/\1/p' "${REBECCA_DIR}/docker-compose.yml" 2>/dev/null | head -1 || true)"
   fi
   printf '%s' "${v:-unknown}"
 }
 
-# ── pg-redirect state ─────────────────────────────────────────────────────────
+# ── r-redirect state ─────────────────────────────────────────────────────────
 
 REDIRECT_PORT=""
 REDIRECT_EXTRA_PORTS=""
@@ -500,12 +445,12 @@ status_row() {
 print_banner() {
   log ""
   log "${C_CYAN}  ╔══════════════════════════════════════════════════════════╗${C_RESET}"
-  log "${C_CYAN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}PGClockMG${C_RESET}  ·  restore wizard   ${C_DIM}+${C_RESET}  ${C_BOLD}${C_WHITE}PGClockBackup${C_RESET}        ${C_CYAN}║${C_RESET}"
+  log "${C_CYAN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}RClockMG${C_RESET}  ·  restore wizard   ${C_DIM}+${C_RESET}  ${C_BOLD}${C_WHITE}RClockBackup${C_RESET}          ${C_CYAN}║${C_RESET}"
   log "${C_CYAN}  ╚══════════════════════════════════════════════════════════╝${C_RESET}"
 }
 
 print_status() {
-  local app_ver port ip pg_container pg_ver pg_db redirect_state ports
+  local app_ver port ip r_ver r_db redirect_state ports
   local bver bport
 
   ip="$(server_ip)"
@@ -515,33 +460,24 @@ print_status() {
   log "  ${C_BOLD}SYSTEM STATUS${C_RESET}"
   rule
 
-  if pasarguard_installed; then
-    pg_container="$(pasarguard_container)"
-    pg_ver="$(pasarguard_version "$pg_container")"
-    pg_db="$(pasarguard_db_type)"
-    if [[ -n "$pg_container" ]]; then
-      status_row ok "PasarGuard" "installed · ${pg_ver} · running"
+  if rebecca_installed; then
+    r_ver="$(rebecca_version)"
+    r_db="$(rebecca_db_type)"
+    if rebecca_running; then
+      status_row ok "Rebecca" "installed · ${r_ver} · running"
     else
-      status_row warn "PasarGuard" "installed · ${pg_ver} · containers stopped"
+      status_row warn "Rebecca" "installed · ${r_ver} · stopped"
     fi
-    if [[ -n "$pg_db" ]]; then
-      status_row ok "Panel database" "$pg_db"
+    if [[ -n "$r_db" ]]; then
+      status_row ok "Panel database" "$r_db"
     else
-      status_row warn "Panel database" "unknown — check ${PASARGUARD_ENV}"
+      status_row warn "Panel database" "unknown — check ${REBECCA_ENV}"
     fi
   else
-    status_row bad "PasarGuard" "not installed"
+    status_row bad "Rebecca" "not installed"
   fi
 
-  if docker_available && docker_running; then
-    status_row ok "Docker" "running"
-  elif docker_available; then
-    status_row warn "Docker" "installed but not running"
-  else
-    status_row bad "Docker" "not installed"
-  fi
-
-  if pgclockmg_installed; then
+  if rclockmg_installed; then
     app_ver="$(read_app_version)"
     port="$(detect_installed_port)"
     [[ -z "$port" ]] && port="$DEFAULT_WEB_PORT"
@@ -562,7 +498,7 @@ print_status() {
     status_row none "Wizard" "not installed"
   fi
 
-  if pgbackup_installed; then
+  if rbackup_installed; then
     bver="$(read_app_version "$BACKUP_INSTALL_DIR" backup_main.py)"
     bport="$(detect_installed_port "$BACKUP_SERVICE_FILE")"
     [[ -z "$bport" ]] && bport="$DEFAULT_BACKUP_PORT"
@@ -589,11 +525,11 @@ print_status() {
     status_row none "Redirect server" "not configured"
   fi
 
-  if ! pasarguard_installed; then
+  if ! rebecca_installed; then
     log ""
-    log "   ${C_YELLOW}PasarGuard was not found on this server.${C_RESET}"
+    log "   ${C_YELLOW}Rebecca was not found on this server.${C_RESET}"
     log "   ${C_DIM}This wizard only restores and migrates data INTO an existing panel.${C_RESET}"
-    log "   ${C_DIM}Install PasarGuard first: ${PASARGUARD_DOCS}${C_RESET}"
+    log "   ${C_DIM}Install Rebecca first: ${REBECCA_DOCS}${C_RESET}"
   fi
 }
 
@@ -601,10 +537,10 @@ print_menu() {
   log ""
   log "  ${C_BOLD}MENU${C_RESET}"
   rule
-  log "   ${C_CYAN}1${C_RESET})  Install / update PGClockMG"
-  log "   ${C_CYAN}2${C_RESET})  Install / update PGClockBackup"
-  log "   ${C_CYAN}3${C_RESET})  Uninstall PGClockMG"
-  log "   ${C_CYAN}4${C_RESET})  Uninstall PGClockBackup"
+  log "   ${C_CYAN}1${C_RESET})  Install / update RClockMG"
+  log "   ${C_CYAN}2${C_RESET})  Install / update RClockBackup"
+  log "   ${C_CYAN}3${C_RESET})  Uninstall RClockMG"
+  log "   ${C_CYAN}4${C_RESET})  Uninstall RClockBackup"
   log "   ${C_CYAN}5${C_RESET})  Redirect server  ${C_DIM}(keeps old subscription links)${C_RESET}"
   log "   ${C_CYAN}6${C_RESET})  Exit"
   log ""
@@ -629,17 +565,17 @@ select_web_port() {
   PREVIOUS_WEB_PORT="$(detect_installed_port)"
   [[ -n "$PREVIOUS_WEB_PORT" ]] && default_port="$PREVIOUS_WEB_PORT"
 
-  if [[ -n "${PG_MIGRATOR_PORT:-}" ]]; then
-    valid_port "${PG_MIGRATOR_PORT}" \
-      || fail "PG_MIGRATOR_PORT='${PG_MIGRATOR_PORT}' is not a valid port (1-65535)"
-    WEB_PORT="$((10#${PG_MIGRATOR_PORT}))"
-    ok "Web panel port ${WEB_PORT} (from PG_MIGRATOR_PORT)"
+  if [[ -n "${R_MIGRATOR_PORT:-}" ]]; then
+    valid_port "${R_MIGRATOR_PORT}" \
+      || fail "R_MIGRATOR_PORT='${R_MIGRATOR_PORT}' is not a valid port (1-65535)"
+    WEB_PORT="$((10#${R_MIGRATOR_PORT}))"
+    ok "Web panel port ${WEB_PORT} (from R_MIGRATOR_PORT)"
     return
   fi
 
   if ! tty_available; then
     WEB_PORT="$default_port"
-    warn "No terminal available for questions — using port ${WEB_PORT} (set PG_MIGRATOR_PORT to change)"
+    warn "No terminal available for questions — using port ${WEB_PORT} (set R_MIGRATOR_PORT to change)"
     return
   fi
 
@@ -676,7 +612,7 @@ select_web_port() {
     return
   done
 
-  fail "No usable port chosen after 5 attempts — re-run with PG_MIGRATOR_PORT=<port>"
+  fail "No usable port chosen after 5 attempts — re-run with R_MIGRATOR_PORT=<port>"
 }
 
 select_backup_port() {
@@ -689,14 +625,14 @@ select_backup_port() {
   PREVIOUS_BACKUP_PORT="$(detect_installed_port "$BACKUP_SERVICE_FILE")"
   [[ -n "$PREVIOUS_BACKUP_PORT" ]] && default_port="$PREVIOUS_BACKUP_PORT"
 
-  if [[ -n "${PG_BACKUP_PORT:-}" ]]; then
-    valid_port "${PG_BACKUP_PORT}" \
-      || fail "PG_BACKUP_PORT='${PG_BACKUP_PORT}' is not a valid port (1-65535)"
-    BACKUP_PORT="$((10#${PG_BACKUP_PORT}))"
+  if [[ -n "${R_BACKUP_PORT:-}" ]]; then
+    valid_port "${R_BACKUP_PORT}" \
+      || fail "R_BACKUP_PORT='${R_BACKUP_PORT}' is not a valid port (1-65535)"
+    BACKUP_PORT="$((10#${R_BACKUP_PORT}))"
     if [[ "$BACKUP_PORT" == "$wizard_port" ]]; then
-      fail "PG_BACKUP_PORT cannot be the same as the wizard port (${wizard_port})"
+      fail "R_BACKUP_PORT cannot be the same as the wizard port (${wizard_port})"
     fi
-    ok "Backup panel port ${BACKUP_PORT} (from PG_BACKUP_PORT)"
+    ok "Backup panel port ${BACKUP_PORT} (from R_BACKUP_PORT)"
     return
   fi
 
@@ -706,7 +642,7 @@ select_backup_port() {
       BACKUP_PORT="$((wizard_port + 1))"
       [[ "$BACKUP_PORT" -gt 65535 ]] && BACKUP_PORT=7001
     fi
-    warn "No terminal — backup panel port ${BACKUP_PORT} (set PG_BACKUP_PORT to change)"
+    warn "No terminal — backup panel port ${BACKUP_PORT} (set R_BACKUP_PORT to change)"
     return
   fi
 
@@ -747,10 +683,42 @@ select_backup_port() {
     return
   done
 
-  fail "No usable backup port chosen — re-run with PG_BACKUP_PORT=<port>"
+  fail "No usable backup port chosen — re-run with R_BACKUP_PORT=<port>"
 }
 
 # ── install ───────────────────────────────────────────────────────────────────
+
+# Before the rename the services and folders were called pg-*. They move over with their
+# data, ports and old subscription links.
+adopt_old_name() {
+  local old="$1" new="$2" dir active=0
+  local from="${SYSTEMD_DIR}/${old}.service" to="${SYSTEMD_DIR}/${new}.service"
+  [[ -f "$from" && ! -e "$to" && ! -e "/opt/${new}" && ! -e "/etc/${new}" ]] || return 0
+  info "Renaming ${old} to ${new}..."
+  unit_active "$old" && active=1
+  systemctl disable --now "$old" >/dev/null 2>&1 || true
+  for dir in /opt /etc; do
+    [[ ! -d "${dir}/${old}" ]] || mv "${dir}/${old}" "${dir}/${new}" || fail "Could not move ${dir}/${old}"
+  done
+  [[ ! -f "/etc/${new}/config.json" ]] || sed -i "s#/${old}/#/${new}/#g" "/etc/${new}/config.json"
+  sed "s#${old}#${new}#g" "$from" > "$to"
+  rm -f "$from"
+  systemctl daemon-reload
+  systemctl enable "$new" >/dev/null 2>&1 || true
+  (( ! active )) || systemctl restart "$new" || warn "Service ${new} did not start"
+}
+
+adopt_old_names() {
+  local unit
+  # The PasarGuard edition used the same names; its wizard and backup panel stay as they are.
+  [[ ! -f /opt/pg-migrator/app/services/rebecca_ops.py ]] || adopt_old_name pg-migrator r-migrator
+  [[ ! -f /opt/pg-backup/app/services/rebecca_ops.py ]] || adopt_old_name pg-backup r-backup
+  adopt_old_name pg-redirect r-redirect
+  for unit in "${SYSTEMD_DIR}"/{pg,r}clock-certs.service; do
+    [[ ! -f "$unit" ]] || sed -i 's#pg-redirect#r-redirect#g' "$unit"
+  done
+  systemctl daemon-reload
+}
 
 install_packages() {
   info "Installing system packages..."
@@ -761,58 +729,45 @@ install_packages() {
     || apt-get install -y \
     python3 python3-pip python3-venv curl wget git unzip zip sqlite3 ca-certificates
   ok "Base packages installed"
-
-  if docker_available; then
-    ok "Docker already installed"
-    systemctl enable docker >/dev/null 2>&1 || true
-    systemctl start docker >/dev/null 2>&1 || true
-    docker_running && ok "Docker daemon running" || warn "Docker installed but daemon not running"
-  else
-    info "Installing Docker..."
-    apt-get install -y -qq docker.io 2>/dev/null && ok "docker.io installed" \
-      || apt-get install -y -qq docker-ce docker-ce-cli containerd.io docker-compose-plugin 2>/dev/null && ok "Docker CE installed" \
-      || warn "Docker install failed — continue if already using panels"
-    systemctl enable docker >/dev/null 2>&1 || true
-    systemctl start docker >/dev/null 2>&1 || true
-  fi
-
-  if compose_available; then ok "Docker Compose available"
-  else
-    apt-get install -y -qq docker-compose-v2 2>/dev/null || apt-get install -y -qq docker-compose 2>/dev/null \
-      || warn "Docker Compose not installed"
-  fi
-
-  docker_available || warn "Docker missing — Marzban/PasarGuard migrations need Docker"
 }
 
 copy_app_files() {
   local target="${1:-$INSTALL_DIR}"
   local tools_dir="${target}/tools"
-  info "Syncing application from GitHub..."
   mkdir -p "$target" "$tools_dir" "${target}/uploads" "${target}/backups" "${target}/logs"
 
-  local repo="${PG_MIGRATOR_REPO:-$DEFAULT_REPO}"
-  local branch="${PG_MIGRATOR_BRANCH:-$DEFAULT_BRANCH}"
-  rm -rf /tmp/pg-migrator-src
-  info "Cloning ${repo} (branch: ${branch})..."
-  git clone --depth 1 --branch "$branch" "$repo" /tmp/pg-migrator-src \
-    || fail "Could not clone ${repo} @ ${branch}"
+  local repo="${R_MIGRATOR_REPO:-$DEFAULT_REPO}"
+  local branch="${R_MIGRATOR_BRANCH:-$DEFAULT_BRANCH}"
+  local src
+  src="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
+  if [[ -z "${R_MIGRATOR_REPO:-}" && -f "${src}/app/main.py" && -f "${src}/requirements.txt" && "$src" != "$target" ]]; then
+    info "Copying the application from ${src}..."
+  else
+    src=/tmp/r-migrator-src
+    rm -rf /tmp/r-migrator-src
+    info "Cloning ${repo} (branch: ${branch})..."
+    git clone --depth 1 --branch "$branch" "$repo" "$src" || fail "Could not clone ${repo} @ ${branch}"
+    # The PasarGuard edition has the same name; installed over this one it would break it.
+    [[ -f "${src}/app/services/rebecca_ops.py" ]] || fail "${repo} @ ${branch} is not the Rebecca edition of RClockMG. Run install.sh from the folder that has it."
+  fi
 
-  cp -r /tmp/pg-migrator-src/app "${target}/"
-  cp -f /tmp/pg-migrator-src/requirements.txt "${target}/"
+  # Whole, not merged: a module that is gone must not stay behind.
+  rm -rf "${target}/app"
+  cp -r "${src}/app" "${target}/"
+  cp -f "${src}/requirements.txt" "${target}/"
   # Left by older versions; the app carries its own importers now.
   rm -rf "${tools_dir}/db-migrations" "${tools_dir}/migrations" "${target}/tests"
   # Native subscription redirect (stdlib) — must not depend on GitHub downloads at migrate time
-  if [[ -d /tmp/pg-migrator-src/tools/pg_redirect ]]; then
+  if [[ -d "${src}/tools/r_redirect" ]]; then
     mkdir -p "${tools_dir}"
-    rm -rf "${tools_dir}/pg_redirect"
-    cp -a /tmp/pg-migrator-src/tools/pg_redirect "${tools_dir}/pg_redirect"
+    rm -rf "${tools_dir}/r_redirect"
+    cp -a "${src}/tools/r_redirect" "${tools_dir}/r_redirect"
   fi
-  rm -rf /tmp/pg-migrator-src
+  rm -rf /tmp/r-migrator-src
 
   [[ -f "${target}/app/main.py" ]] || fail "Application files not found after sync."
   if [[ "$target" == "$INSTALL_DIR" ]]; then
-    [[ -f "${tools_dir}/pg_redirect/__main__.py" ]] || warn "tools/pg_redirect missing — old sub link redirect may fail"
+    [[ -f "${tools_dir}/r_redirect/__main__.py" ]] || warn "tools/r_redirect missing — old sub link redirect may fail"
   fi
   ok "Application synced to ${target}"
 }
@@ -836,16 +791,15 @@ setup_python_env() {
 write_wizard_unit() {
   cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=PGClockMG — PasarGuard restore & migration wizard
-After=network.target docker.service
-Wants=docker.service
+Description=RClockMG — Rebecca restore & migration wizard
+After=network.target
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=${INSTALL_DIR}
-Environment=PG_MIGRATOR_HOME=${INSTALL_DIR}
-Environment=PG_MIGRATOR_PORT=${WEB_PORT}
+Environment=R_MIGRATOR_HOME=${INSTALL_DIR}
+Environment=R_MIGRATOR_PORT=${WEB_PORT}
 Environment=PATH=${INSTALL_DIR}/venv/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=${INSTALL_DIR}/venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port ${WEB_PORT}
 Restart=on-failure
@@ -861,17 +815,16 @@ EOF
 write_backup_unit() {
   cat > "$BACKUP_SERVICE_FILE" <<EOF
 [Unit]
-Description=PGClockBackup — PasarGuard backup panel
-After=network.target docker.service
-Wants=docker.service
+Description=RClockBackup — Rebecca backup panel
+After=network.target
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=${BACKUP_INSTALL_DIR}
-Environment=PG_MIGRATOR_HOME=${BACKUP_INSTALL_DIR}
-Environment=PG_BACKUP_HOME=${BACKUP_INSTALL_DIR}
-Environment=PG_BACKUP_PORT=${BACKUP_PORT}
+Environment=R_MIGRATOR_HOME=${BACKUP_INSTALL_DIR}
+Environment=R_BACKUP_HOME=${BACKUP_INSTALL_DIR}
+Environment=R_BACKUP_PORT=${BACKUP_PORT}
 Environment=PATH=${BACKUP_INSTALL_DIR}/venv/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=${BACKUP_INSTALL_DIR}/venv/bin/python -m uvicorn app.backup_main:app --host 0.0.0.0 --port ${BACKUP_PORT}
 Restart=on-failure
@@ -995,7 +948,7 @@ ensure_backup_setup_token() {
   py="${BACKUP_INSTALL_DIR}/venv/bin/python"
   if [[ -x "$py" ]]; then
     tok="$(
-      PG_BACKUP_HOME="$BACKUP_INSTALL_DIR" PG_MIGRATOR_HOME="$BACKUP_INSTALL_DIR" \
+      R_BACKUP_HOME="$BACKUP_INSTALL_DIR" R_MIGRATOR_HOME="$BACKUP_INSTALL_DIR" \
         "$py" -c 'from app.services.backup_auth import issue_setup_token; print(issue_setup_token())' 2>/dev/null || true
     )"
   fi
@@ -1036,7 +989,7 @@ read_backup_setup_token() {
   head -n1 "$f" | tr -d '[:space:]'
 }
 
-# Write /opt/pg-migrator/.access_token (0600) if missing. Keep an existing token
+# Write /opt/r-migrator/.access_token (0600) if missing. Keep an existing token
 # across updates so the operator's bookmark keeps working.
 # IMPORTANT: never call fail()/exit here — this runs from the status panel and
 # must not kill the interactive menu.
@@ -1095,7 +1048,7 @@ print_success() {
   fi
   log ""
   log "${C_GREEN}  ╔══════════════════════════════════════════════════════════╗${C_RESET}"
-  log "${C_GREEN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}PGClockMG is installed and running${C_RESET}                     ${C_GREEN}║${C_RESET}"
+  log "${C_GREEN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}RClockMG is installed and running${C_RESET}                      ${C_GREEN}║${C_RESET}"
   log "${C_GREEN}  ╚══════════════════════════════════════════════════════════╝${C_RESET}"
   log ""
   log "   ${C_BOLD}Web panel${C_RESET}   ${C_GREEN}${url}${C_RESET}"
@@ -1111,10 +1064,10 @@ print_success() {
     log "   ${C_DIM}Recovery:${C_RESET} cat ${INSTALL_DIR}/.access_token"
   else
     fail_soft "Access token was not created — open ${url} and check ${INSTALL_DIR}/.access_token"
-    log "   ${C_DIM}Re-run Install / update PGClockMG, or: openssl rand -hex 24 > ${INSTALL_DIR}/.access_token && chmod 600 ${INSTALL_DIR}/.access_token${C_RESET}"
+    log "   ${C_DIM}Re-run Install / update RClockMG, or: openssl rand -hex 24 > ${INSTALL_DIR}/.access_token && chmod 600 ${INSTALL_DIR}/.access_token${C_RESET}"
   fi
-  if ! pasarguard_installed; then
-    log "   ${C_YELLOW}Note:${C_RESET} PasarGuard is not installed yet — install the panel before migrating."
+  if ! rebecca_installed; then
+    log "   ${C_YELLOW}Note:${C_RESET} Rebecca is not installed yet — install the panel before migrating."
   fi
   log ""
 }
@@ -1128,7 +1081,7 @@ print_backup_success() {
   url="http://${ip}:${BACKUP_PORT}/"
   log ""
   log "${C_GREEN}  ╔══════════════════════════════════════════════════════════╗${C_RESET}"
-  log "${C_GREEN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}PGClockBackup is installed and running${C_RESET}                 ${C_GREEN}║${C_RESET}"
+  log "${C_GREEN}  ║${C_RESET}   ${C_BOLD}${C_WHITE}RClockBackup is installed and running${C_RESET}                  ${C_GREEN}║${C_RESET}"
   log "${C_GREEN}  ╚══════════════════════════════════════════════════════════╝${C_RESET}"
   log ""
   log "   ${C_BOLD}Backup panel${C_RESET} ${C_GREEN}${url}${C_RESET}"
@@ -1178,8 +1131,9 @@ action_install_wizard() {
   local rc=0 errexit_was_on=""
 
   log ""
-  log "  ${C_BOLD}INSTALL / UPDATE PGClockMG${C_RESET}"
+  log "  ${C_BOLD}INSTALL / UPDATE RClockMG${C_RESET}"
   rule
+  adopt_old_names
   select_web_port
   info "Starting wizard installation — this takes a few minutes."
   log ""
@@ -1207,8 +1161,9 @@ action_install_backup() {
   local rc=0 errexit_was_on=""
 
   log ""
-  log "  ${C_BOLD}INSTALL / UPDATE PGClockBackup${C_RESET}"
+  log "  ${C_BOLD}INSTALL / UPDATE RClockBackup${C_RESET}"
   rule
+  adopt_old_names
   select_backup_port
   info "Starting backup panel installation — this takes a few minutes."
   log ""
@@ -1240,7 +1195,7 @@ remove_wizard_only_files() {
 
 migrate_combined_backup_out_of_install_dir() {
   # Move backup_panel + backups + app + venv from INSTALL_DIR → BACKUP_INSTALL_DIR
-  # and rewrite pg-backup.service. Returns 0 on success.
+  # and rewrite r-backup.service. Returns 0 on success.
   local item
   [[ "$BACKUP_INSTALL_DIR" != "$INSTALL_DIR" ]] || return 1
   mkdir -p "$BACKUP_INSTALL_DIR" || return 1
@@ -1274,11 +1229,11 @@ action_uninstall_wizard() {
   local port backup_dir keep_dir backup_wd
 
   log ""
-  log "  ${C_BOLD}UNINSTALL PGClockMG${C_RESET}"
+  log "  ${C_BOLD}UNINSTALL RClockMG${C_RESET}"
   rule
 
-  if ! pgclockmg_installed; then
-    warn "PGClockMG is not installed on this server — nothing to remove."
+  if ! rclockmg_installed; then
+    warn "RClockMG is not installed on this server — nothing to remove."
     return 0
   fi
 
@@ -1289,13 +1244,13 @@ action_uninstall_wizard() {
   log "     ${C_DIM}•${C_RESET} ${INSTALL_DIR} (wizard app, uploads, logs)"
   [[ -n "$port" ]] && log "     ${C_DIM}•${C_RESET} firewall rule for wizard port ${port}"
   log ""
-  log "   ${C_GREEN}Kept untouched:${C_RESET} PGClockBackup, PasarGuard, databases and the redirect server."
+  log "   ${C_GREEN}Kept untouched:${C_RESET} RClockBackup, Rebecca, databases and the redirect server."
   log "   ${C_GREEN}Backups:${C_RESET} any local backup files under the wizard install are copied out before deletion."
   log ""
 
-  confirm "Remove PGClockMG now?" N || { info "Cancelled — nothing was removed."; return 0; }
+  confirm "Remove RClockMG now?" N || { info "Cancelled — nothing was removed."; return 0; }
 
-  # Stop/disable ONLY the wizard — never touch pg-backup.
+  # Stop/disable ONLY the wizard — never touch r-backup.
   if have_systemd; then
     systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
     systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
@@ -1309,14 +1264,14 @@ action_uninstall_wizard() {
       rm -rf "$INSTALL_DIR"
     else
       warn "Could not migrate backup data out of ${INSTALL_DIR}."
-      warn "Removing wizard-only files and leaving the directory for PGClockBackup."
+      warn "Removing wizard-only files and leaving the directory for RClockBackup."
       remove_wizard_only_files
     fi
   else
     # Backup is separate (or absent) — always preserve legacy wizard backups.
     backup_dir="${INSTALL_DIR}/backups"
     if [[ -d "$backup_dir" ]] && [[ -n "$(ls -A "$backup_dir" 2>/dev/null || true)" ]]; then
-      keep_dir="${PG_MIGRATOR_BACKUP_DIR:-/var/lib/pgclockbackup}/pgclockmg-backups-$(date +%Y%m%d-%H%M%S)"
+      keep_dir="${R_MIGRATOR_BACKUP_DIR:-/var/lib/rclockbackup}/rclockmg-backups-$(date +%Y%m%d-%H%M%S)"
       if mkdir -p "$keep_dir" 2>/dev/null && cp -a "${backup_dir}/." "${keep_dir}/" 2>/dev/null; then
         ok "Backups preserved at ${keep_dir}"
       else
@@ -1335,12 +1290,12 @@ action_uninstall_wizard() {
     fi
   fi
 
-  ok "PGClockMG removed."
+  ok "RClockMG removed."
   if redirect_configured; then
     log "   ${C_DIM}The redirect server (${REDIRECT_SERVICE}) is still installed and untouched.${C_RESET}"
   fi
-  if pgbackup_installed; then
-    log "   ${C_DIM}PGClockBackup is still installed and untouched.${C_RESET}"
+  if rbackup_installed; then
+    log "   ${C_DIM}RClockBackup is still installed and untouched.${C_RESET}"
   fi
 }
 
@@ -1350,11 +1305,11 @@ action_uninstall_backup() {
   local port backup_dir keep_dir
 
   log ""
-  log "  ${C_BOLD}UNINSTALL PGClockBackup${C_RESET}"
+  log "  ${C_BOLD}UNINSTALL RClockBackup${C_RESET}"
   rule
 
-  if ! pgbackup_installed; then
-    warn "PGClockBackup is not installed on this server — nothing to remove."
+  if ! rbackup_installed; then
+    warn "RClockBackup is not installed on this server — nothing to remove."
     return 0
   fi
 
@@ -1364,15 +1319,15 @@ action_uninstall_backup() {
   log "     ${C_DIM}•${C_RESET} ${BACKUP_INSTALL_DIR} (backup panel, settings, logs)"
   [[ -n "$port" ]] && log "     ${C_DIM}•${C_RESET} firewall rule for backup port ${port}"
   log ""
-  log "   ${C_GREEN}Kept untouched:${C_RESET} PGClockMG (wizard), PasarGuard, databases and the redirect server."
+  log "   ${C_GREEN}Kept untouched:${C_RESET} RClockMG (wizard), Rebecca, databases and the redirect server."
   log "   ${C_GREEN}Backups:${C_RESET} archive files are always copied out before the install dir is removed."
   log ""
 
-  confirm "Remove PGClockBackup now?" N || { info "Cancelled — nothing was removed."; return 0; }
+  confirm "Remove RClockBackup now?" N || { info "Cancelled — nothing was removed."; return 0; }
 
   backup_dir="${BACKUP_INSTALL_DIR}/backups"
   if [[ -d "$backup_dir" ]] && [[ -n "$(ls -A "$backup_dir" 2>/dev/null || true)" ]]; then
-    keep_dir="${PG_BACKUP_KEEP_DIR:-${PG_MIGRATOR_BACKUP_DIR:-/var/lib/pgclockbackup}}/pgclockbackup-backups-$(date +%Y%m%d-%H%M%S)"
+    keep_dir="${R_BACKUP_KEEP_DIR:-${R_MIGRATOR_BACKUP_DIR:-/var/lib/rclockbackup}}/rclockbackup-backups-$(date +%Y%m%d-%H%M%S)"
     if mkdir -p "$keep_dir" 2>/dev/null && cp -a "${backup_dir}/." "${keep_dir}/" 2>/dev/null; then
       ok "Backups preserved at ${keep_dir}"
     else
@@ -1397,12 +1352,12 @@ action_uninstall_backup() {
     fi
   fi
 
-  ok "PGClockBackup removed."
+  ok "RClockBackup removed."
   if [[ -n "${keep_dir:-}" ]]; then
     log "   ${C_DIM}Backup archives kept at:${C_RESET} ${keep_dir}"
   fi
-  if pgclockmg_installed; then
-    log "   ${C_DIM}PGClockMG (wizard) is still installed and untouched.${C_RESET}"
+  if rclockmg_installed; then
+    log "   ${C_DIM}RClockMG (wizard) is still installed and untouched.${C_RESET}"
   fi
 }
 
@@ -1464,8 +1419,16 @@ redirect_free_ports() {
     timeout 20 systemctl stop "$REDIRECT_SERVICE" >/dev/null 2>&1 || true
     # Disabled too: an old panel that starts with the server takes the port back
     # after a reboot. One by one, so a missing unit cannot affect the others.
-    for unit in x-ui s-ui rebecca redirect-server; do
+    for unit in x-ui s-ui marzban redirect-server; do
       timeout 20 systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    done
+  fi
+
+  if docker_available; then
+    # These use the host's network, so no container is listed under its port below.
+    for unit in /opt/pasarguard /opt/marzban; do
+      [[ -f "${unit}/docker-compose.yml" ]] || continue
+      timeout 90 docker compose --project-directory "$unit" stop >/dev/null 2>&1 || true
     done
   fi
 
@@ -1563,11 +1526,11 @@ action_redirect_force_restart() {
   rule
   log "   Ports to free: ${C_WHITE}$(format_ports "$ports")${C_RESET}"
   log "   This stops anything still listening on them, and keeps these off after a reboot:"
-  log "     ${C_DIM}•${C_RESET} 3x-ui, S-UI and Rebecca services"
+  log "     ${C_DIM}•${C_RESET} 3x-ui, S-UI, Marzban and PasarGuard"
   log "     ${C_DIM}•${C_RESET} Hiddify web stack (panel, nginx, haproxy) when port 443 is used"
   log "   Docker containers publishing those ports are stopped as well."
   log ""
-  log "   ${C_GREEN}PasarGuard, your databases and migrated data are not touched.${C_RESET}"
+  log "   ${C_GREEN}Rebecca, your databases and migrated data are not touched.${C_RESET}"
   log ""
 
   confirm "Free the ports and restart the redirect server?" Y || { info "Cancelled."; return 0; }
@@ -1612,7 +1575,7 @@ redirect_menu() {
     log "  ${C_BOLD}REDIRECT SERVER${C_RESET}  ${C_DIM}(old subscription links)${C_RESET}"
     rule
     log "   ${C_DIM}Keeps subscription links of the old panel alive by redirecting${C_RESET}"
-    log "   ${C_DIM}them to PasarGuard. It fails to start when the old panel is still${C_RESET}"
+    log "   ${C_DIM}them to Rebecca. It fails to start when the old panel is still${C_RESET}"
     log "   ${C_DIM}running and holding the same port.${C_RESET}"
     log ""
 
@@ -1620,7 +1583,7 @@ redirect_menu() {
       warn "No redirect server is configured on this server."
       log ""
       log "   ${C_DIM}It is created automatically when a migration keeps the old links${C_RESET}"
-      log "   ${C_DIM}(every panel except Marzban), or by restoring a backup that has it.${C_RESET}"
+      log "   ${C_DIM}(when they need it), or by restoring a backup that has it.${C_RESET}"
       pause_menu
       return 0
     fi
@@ -1678,7 +1641,7 @@ menu_loop() {
         log ""
         warn "Could not read from the terminal after several tries."
         log "   ${C_DIM}Open a real SSH/console session and run:${C_RESET}"
-        log "   ${C_DIM}  sudo bash -c \"\$(curl -fsSL 'https://raw.githubusercontent.com/Mrclocks/PGClockMG/main/install.sh')\"${C_RESET}"
+        log "   ${C_DIM}  sudo bash -c \"\$(curl -fsSL 'https://raw.githubusercontent.com/Mrnoclock/RClockMG/main/install.sh')\"${C_RESET}"
         log ""
         return 0
       fi
@@ -1705,7 +1668,7 @@ menu_loop() {
 }
 
 main() {
-  local action="${1:-${PG_MIGRATOR_ACTION:-}}"
+  local action="${1:-${R_MIGRATOR_ACTION:-}}"
 
   case "$action" in
     install|install-wizard|install-backup|uninstall|uninstall-wizard|uninstall-backup|redirect|redirect-restart|menu|"") ;;
@@ -1746,7 +1709,7 @@ main() {
   if ! tty_available; then
     print_banner
     warn "No interactive terminal detected — refusing unattended install."
-    log "   ${C_DIM}Set PG_MIGRATOR_ACTION=install-wizard or install-backup (or pass that as argv[1]).${C_RESET}"
+    log "   ${C_DIM}Set R_MIGRATOR_ACTION=install-wizard or install-backup (or pass that as argv[1]).${C_RESET}"
     log "   ${C_DIM}To use the menu, run the installer from an SSH session.${C_RESET}"
     return 1
   fi
@@ -1754,6 +1717,6 @@ main() {
   menu_loop
 }
 
-if [[ "${PG_MIGRATOR_INSTALL_LIB:-0}" != "1" ]]; then
+if [[ "${R_MIGRATOR_INSTALL_LIB:-0}" != "1" ]]; then
   main "$@"
 fi

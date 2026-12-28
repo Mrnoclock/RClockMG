@@ -15,7 +15,7 @@ from app.services.backup_settings import (
     utc_now_iso,
 )
 
-log = logging.getLogger("pgclockmg.backup_scheduler")
+log = logging.getLogger("rclockmg.backup_scheduler")
 
 # Legacy constant — first-step backoff; kept for import compatibility with tests.
 FAILURE_RETRY_SECONDS = 15 * 60

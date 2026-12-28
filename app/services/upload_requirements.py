@@ -2,13 +2,8 @@
 
 from __future__ import annotations
 
-from app.config import MARZBAN_DATA
 from app.panels import PANELS
-from app.services.panel_import import IMPORTERS
 from app.services.panel_import.live import is_installed
-from app.services.prerequisites import (
-    is_marzban_installed,
-)
 
 SLOT_DEFS: dict[str, dict] = {
     "bundle_zip": {
@@ -19,8 +14,8 @@ SLOT_DEFS: dict[str, dict] = {
             "ru": "Полная копия (ZIP)",
         },
         "hint": {
-            "en": "All files in one zip — db, .env, certs, templates, xray_config",
-            "fa": "همه فایل‌ها در یک zip — دیتابیس، .env، گواهی‌ها، قالب‌ها",
+            "en": "All files in one zip — db, .env, certs, xray_config",
+            "fa": "همه فایل‌ها در یک zip — دیتابیس، .env، گواهی‌ها، xray_config",
             "ru": "Все файлы в одном zip",
         },
     },
@@ -76,19 +71,6 @@ SLOT_DEFS: dict[str, dict] = {
             "ru": "zip папки certs/",
         },
     },
-    "templates": {
-        "accept": [".zip"],
-        "label": {
-            "en": "Subscription templates (zip)",
-            "fa": "قالب اشتراک (zip)",
-            "ru": "Шаблоны подписки (zip)",
-        },
-        "hint": {
-            "en": "Zip of templates/ folder (v2ray or xray)",
-            "fa": "zip پوشه templates/",
-            "ru": "zip папки templates/",
-        },
-    },
 }
 
 
@@ -98,97 +80,38 @@ def _slot(id_: str, required: bool, **extra) -> dict:
     return base
 
 
-def get_upload_requirements(
-    panel_id: str,
-    source_db: str | None = None,
-    marzban_mode: str | None = None,
-) -> dict:
+def get_upload_requirements(panel_id: str) -> dict:
     """Return upload policy and slot list for the wizard."""
-    marzban_live = is_marzban_installed()
-
-    upload_mode = "none"
-    slots: list[dict] = []
-    reason = {"en": "Data found on server — upload optional", "fa": "داده روی سرور است — آپلود اختیاری", "ru": "Данные на сервере — загрузка опциональна"}
-
-    if panel_id == "marzban":
-        has_live_sqlite = marzban_live and (MARZBAN_DATA / "db.sqlite3").exists()
-        if has_live_sqlite:
-            upload_mode = "optional"
-            reason = {
-                "en": "Live Marzban SQLite found — upload backup recommended for .env/certs",
-                "fa": "SQLite مرزبان روی سرور یافت شد — آپلود بکاپ برای .env و گواهی‌ها توصیه می‌شود",
-                "ru": "SQLite Marzban на сервере — рекомендуется копия для .env/certs",
-            }
-        else:
-            upload_mode = "required"
-            reason = {
-                "en": "Upload Marzban backup — source DB will be detected automatically",
-                "fa": "بکاپ Marzban را آپلود کنید — نوع DB مبدأ خودکار تشخیص داده می‌شود",
-                "ru": "Загрузите копию Marzban — БД источника определится автоматически",
-            }
-        slots = _marzban_slots(source_db)
-
-    elif panel_id in IMPORTERS:
-        here = is_installed(panel_id)
-        upload_mode = "optional" if here else "required"
-        reason = {
-            "en": "This panel was found on this server — upload only to use another backup",
-            "fa": "این پنل روی همین سرور پیدا شد — فقط برای بکاپ دیگر آپلود کنید",
-            "ru": "Панель найдена на этом сервере — загрузка только для другой копии",
-        } if here else {
-            "en": "Upload the panel's database or its full backup",
-            "fa": "دیتابیس پنل یا بکاپ کاملش را آپلود کنید",
-            "ru": "Загрузите базу панели или её полную копию",
-        }
-        engines = PANELS[panel_id].supported_source_dbs
-        accept = [".db", ".sqlite3"] if "sqlite" in engines else []
-        accept += [".sql", ".gz", ".dump"] if engines != ["sqlite"] else []
-        if panel_id == "hiddify":
-            accept.append(".json")
-        slots = [
-            _slot("bundle_zip", False, exclusive=True),
-            _slot("database", True, accept=accept, db_types=engines, hint={
-                lang: f"{note}: {' / '.join(accept)}"
-                for lang, note in (("en", "Database file"), ("fa", "فایل دیتابیس"), ("ru", "Файл базы"))
-            }),
-            _slot("env", False),
-            _slot("certs", False),
-        ]
-        if panel_id in ("marzneshin", "rebecca"):
-            slots.insert(3, _slot("xray_config", False))
-
-    elif panel_id == "pasarguard":
-        upload_mode = "optional"
-        reason = {
-            "en": "Uses live PasarGuard DB on server — upload only if migrating from backup",
-            "fa": "از DB زنده سرور استفاده می‌شود — فقط برای بکاپ آپلود کنید",
-            "ru": "Используется БД на сервере — загрузка только для копии",
-        }
-        slots = [
-            _slot("bundle_zip", False, exclusive=True),
-            _slot("database", False, accept=[".sqlite3", ".sql"], db_types=["sqlite", "mysql", "mariadb", "postgresql"]),
-        ]
-
-    return {
-        "upload_mode": upload_mode,
-        "allow_zip": True,
-        "allow_separate": True,
-        "reason": reason,
-        "slots": slots,
+    if panel_id not in PANELS:
+        return {"upload_mode": "none", "reason": {}, "slots": []}
+    here = is_installed(panel_id)
+    reason = {
+        "en": "This panel was found on this server — upload only to use another backup",
+        "fa": "این پنل روی همین سرور پیدا شد — فقط برای بکاپ دیگر آپلود کنید",
+        "ru": "Панель найдена на этом сервере — загрузка только для другой копии",
+    } if here else {
+        "en": "Upload the panel's database or its full backup",
+        "fa": "دیتابیس پنل یا بکاپ کاملش را آپلود کنید",
+        "ru": "Загрузите базу панели или её полную копию",
     }
-
-
-def _marzban_slots(source_db: str | None) -> list[dict]:
-    db = source_db or "sqlite"
-    slots = [_slot("bundle_zip", False, exclusive=True)]
-    if db == "sqlite":
-        slots.append(_slot("database", True, accept=[".sqlite3", ".db"], db_types=["sqlite"]))
-    else:
-        slots.append(_slot("database", True, accept=[".sql", ".gz"], db_types=["mysql", "mariadb"]))
-    slots.extend([
+    engines = PANELS[panel_id].supported_source_dbs
+    accept = [".db", ".sqlite3"] if "sqlite" in engines else []
+    accept += [".sql", ".gz", ".dump"] if engines != ["sqlite"] else []
+    if panel_id == "hiddify":
+        accept.append(".json")
+    slots = [
+        _slot("bundle_zip", False, exclusive=True),
+        _slot("database", True, accept=accept, db_types=engines, hint={
+            lang: f"{note}: {' / '.join(accept)}"
+            for lang, note in (("en", "Database file"), ("fa", "فایل دیتابیس"), ("ru", "Файл базы"))
+        }),
         _slot("env", False),
-        _slot("xray_config", False),
         _slot("certs", False),
-        _slot("templates", False),
-    ])
-    return slots
+    ]
+    if panel_id in ("marzban", "marzneshin"):
+        # Marzban keeps its inbounds only in this file.
+        slots.insert(3, _slot("xray_config", panel_id == "marzban"))
+    return {
+        "upload_mode": "optional" if here else "required",
+        "allow_zip": True, "allow_separate": True, "reason": reason, "slots": slots,
+    }

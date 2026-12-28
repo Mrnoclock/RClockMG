@@ -1,10 +1,9 @@
-"""Physical rollback point for the live PasarGuard install.
+"""Physical rollback point for the live Rebecca install.
 
-A restore, a migration and an engine change all replace the live database, .env and
-compose file. Before any of them starts we stop the stack for a moment and copy those
-files as they are; if the job fails (or the wizard dies half-way) the copy is put back
-and the previous panel is started again. A file copy of a stopped engine is exact, does
-not depend on dump/import working, and needs no credentials.
+A restore, a migration and an engine change all replace the live database and .env.
+Before any of them starts we stop the panel for a moment and copy its files as they are,
+and dump the database when a server holds it; if the job fails (or the wizard dies
+half-way) the copy is put back and the previous panel is started again.
 """
 
 from __future__ import annotations
@@ -16,16 +15,14 @@ import re
 import shutil
 import subprocess
 import time
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
-from app.config import BACKUP_HOME, PASARGUARD_DATA, PASARGUARD_DIR
+from app.config import BACKUP_HOME, REBECCA_DATA, REBECCA_DIR
+from app.services import rebecca_ops
 from app.services.sqlite_files import side_files
 
 ROLLBACK_DIR = BACKUP_HOME / "rollback"
-_DB_MOUNTS = ("/var/lib/postgresql", "/var/lib/mysql", "/bitnami", "/home/postgres/pgdata")
 _CONFIG_MAX_BYTES = 8 * 1024 * 1024
 # Free space that must remain after the copy so the job itself can still work.
 _DISK_RESERVE = 512 * 1024 * 1024
@@ -40,7 +37,7 @@ class RollbackUnavailable(RuntimeError):
 def _sh(args: list[str], timeout: int = 300) -> tuple[bool, str]:
     try:
         proc = subprocess.run(
-            args, cwd=str(PASARGUARD_DIR), capture_output=True, text=True,
+            args, cwd=str(REBECCA_DIR), capture_output=True, text=True,
             errors="replace", timeout=timeout,
         )
     except FileNotFoundError:
@@ -48,12 +45,6 @@ def _sh(args: list[str], timeout: int = 300) -> tuple[bool, str]:
     except subprocess.TimeoutExpired:
         return False, f"timed out after {timeout}s"
     return proc.returncode == 0, (proc.stdout or "") + (proc.stderr or "")
-
-
-def _compose(*args: str, timeout: int = 300) -> tuple[bool, str]:
-    from app.services.pasarguard_ops import compose_file_prefix
-
-    return _sh(["docker", "compose", *compose_file_prefix(), *args], timeout=timeout)
 
 
 def _dir_size(path: Path) -> int:
@@ -103,64 +94,10 @@ def clear_folder(folder: Path) -> None:
             shutil.rmtree(child)
 
 
-def database_dirs() -> list[Path]:
-    """Host folders holding the live engine's data. Raises when they cannot be found out."""
-    mounts = _database_mounts()
-    if not mounts and _uses_database_server():
-        # Containers removed (``docker compose down``): create them, without starting.
-        _compose("up", "--no-start", "--no-recreate", timeout=900)
-        mounts = _database_mounts()
-        if not mounts:
-            raise RollbackUnavailable(
-                "The data folder of the live database could not be found on this server "
-                "(a database on another server cannot be protected)"
-            )
-    # The data itself: Docker reports a symbolic link as it is written in the compose file.
-    found = list(dict.fromkeys(p.resolve() for p in mounts if p.is_dir()))
-    # A parent already covers its children.
-    return [p for p in found if not any(q != p and q in p.parents for q in found)]
-
-
-def _uses_database_server() -> bool:
-    from app.services.env_migration import read_env_var
-
-    try:
-        env = (PASARGUARD_DIR / ".env").read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    url = (read_env_var(env, "SQLALCHEMY_DATABASE_URL") or "").lower()
-    return bool(url) and not url.startswith("sqlite")
-
-
-def _database_mounts() -> list[Path]:
-    ok, out = _compose("ps", "-aq", timeout=60)
-    ids = [x for x in out.split() if x] if ok else []
-    if not ids:
-        return []
-    ok, out = _sh(["docker", "inspect", *ids], timeout=60)
-    if not ok:
-        return []
-    found: list[Path] = []
-    try:
-        containers = json.loads(out)
-    except json.JSONDecodeError:
-        return []
-    for info in containers:
-        for mount in info.get("Mounts") or []:
-            dest = str(mount.get("Destination") or "")
-            src = str(mount.get("Source") or "")
-            if not src or not dest.startswith(_DB_MOUNTS):
-                continue
-            p = Path(src)
-            if p not in found:
-                found.append(p)
-    return found
-
-
 def _config_files() -> list[Path]:
     out: list[Path] = []
     try:
-        entries = sorted(PASARGUARD_DIR.iterdir())
+        entries = sorted(REBECCA_DIR.iterdir())
     except OSError:
         return out
     for p in entries:
@@ -172,19 +109,12 @@ def _config_files() -> list[Path]:
     return out
 
 
-def _panel_entries(db_dirs: list[Path]) -> list[Path]:
-    """Top level of the panel data folder, without nested engine data and old backups."""
-    out: list[Path] = []
-    if not PASARGUARD_DATA.is_dir():
-        return out
-    for p in sorted(PASARGUARD_DATA.iterdir()):
-        real = p.resolve()
-        if real in db_dirs or any(real in d.parents for d in db_dirs):
-            continue
-        if p.name in ("backup", "backups") or ".bak" in p.name:
-            continue
-        out.append(p)
-    return out
+def _panel_entries() -> list[Path]:
+    """Top level of the panel data folder, without a database server's own data and old backups."""
+    if not REBECCA_DATA.is_dir():
+        return []
+    skip = ("mysql", "mariadb", "logs", "backup", "backups")
+    return [p for p in sorted(REBECCA_DATA.iterdir()) if p.name not in skip and ".bak" not in p.name]
 
 
 def _redirect_files() -> list[Path]:
@@ -195,14 +125,14 @@ def _redirect_files() -> list[Path]:
 
 
 def _redirect_active() -> bool:
-    return _sh(["systemctl", "is-active", "--quiet", "pg-redirect"], timeout=30)[0]
+    return _sh(["systemctl", "is-active", "--quiet", "r-redirect"], timeout=30)[0]
 
 
 def _redirect_back(was_active: bool) -> None:
     _sh(["systemctl", "daemon-reload"], timeout=60)
     if was_active:
-        _sh(["systemctl", "enable", "pg-redirect"], timeout=60)
-        _sh(["systemctl", "restart", "pg-redirect"], timeout=60)
+        _sh(["systemctl", "enable", "r-redirect"], timeout=60)
+        _sh(["systemctl", "restart", "r-redirect"], timeout=60)
 
 
 def _point_dir(job_id: str) -> Path:
@@ -246,36 +176,39 @@ def _write_point(folder: Path, point: dict[str, Any]) -> None:
     os.replace(tmp, folder / "point.json")
 
 
-def finish_snapshot(job_id: str, log: LogFn, health_timeout: int = 120) -> dict[str, Any]:
+def finish_snapshot(job_id: str, log: LogFn) -> dict[str, Any]:
     """The wizard died while the panel was stopped for the copy: nothing changed, start it."""
     try:
-        services = json.loads((_point_dir(job_id) / "point.json").read_text(encoding="utf-8")).get("services") or []
+        running = json.loads((_point_dir(job_id) / "point.json").read_text(encoding="utf-8")).get("running")
     except (OSError, ValueError, AttributeError):
-        services = []  # it had not been stopped yet
-    if services:
+        running = False  # it had not been stopped yet
+    if running:
         log("The panel was stopped for a copy that did not finish — starting it again")
-        ok, out = _compose("start", *services, timeout=300)
-        if not ok:
-            ok, out = _compose("up", "-d", *services, timeout=600)
-        if not ok:
-            log(f"The panel could not be started: {out[-400:]}")
-            return {"ok": False, "reason": out[-300:]}
-        deadline = time.monotonic() + health_timeout
-        while not panel_http_healthy() and time.monotonic() < deadline:
-            time.sleep(1)
+        try:
+            rebecca_ops.start()
+        except RuntimeError as exc:
+            log(str(exc))
+            return {"ok": False, "reason": str(exc)[-300:]}
     discard(job_id)
     return {"ok": True, "nothing_changed": True}
 
 
 def create(job_id: str, log: LogFn) -> dict[str, Any]:
-    """Stop the stack, copy it, start it again. Raises RollbackUnavailable."""
+    """Stop the panel, copy it, start it again. Raises RollbackUnavailable."""
     prune()
-    db_dirs = database_dirs()
-    panel = _panel_entries(db_dirs)
+    panel = _panel_entries()
     config = _config_files()
-    if not config:
-        raise RollbackUnavailable(f"No PasarGuard install found in {PASARGUARD_DIR}")
-    need = sum(_dir_size(p) for p in db_dirs)
+    if not config or not rebecca_ops.installed():
+        raise RollbackUnavailable(f"No Rebecca install found in {REBECCA_DIR}")
+    try:
+        database = rebecca_ops.database()
+        need = _server_size(database)
+    except Exception as exc:
+        raise RollbackUnavailable(f"The live database cannot be read: {exc}") from exc
+    if database.sqlite and not Path(database.path).is_file():
+        raise RollbackUnavailable(f"The live database {database.path} was not found")
+    if database.sqlite and REBECCA_DATA.resolve() not in Path(database.path).resolve().parents:
+        panel += [Path(database.path), *side_files(Path(database.path))]
     need += sum(_dir_size(p) if p.is_dir() else p.stat().st_size for p in panel if p.exists())
     ROLLBACK_DIR.mkdir(parents=True, exist_ok=True)
     os.chmod(ROLLBACK_DIR, 0o700)
@@ -290,15 +223,14 @@ def create(job_id: str, log: LogFn) -> dict[str, Any]:
     dest.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     log(f"Creating rollback point ({max(1, need >> 20)} MB)…")
-    ok, running = _compose("ps", "--services", "--status", "running", timeout=60)
-    services = [s for s in running.split() if s] if ok else []
+    running = rebecca_ops.is_running()
     # Known to the next start of the wizard, should this one die while the panel is stopped.
-    _write_point(dest, {"job_id": job_id, "services": services, "complete": False})
-    if services:
-        ok, out = _compose("stop", "-t", "60", timeout=240)
-        if not ok:
-            _compose("start", timeout=240)
-            raise RollbackUnavailable(f"Could not stop the panel for a snapshot: {out[-300:]}")
+    _write_point(dest, {"job_id": job_id, "running": running, "complete": False})
+    if running:
+        try:
+            rebecca_ops.stop()
+        except RuntimeError as exc:
+            raise RollbackUnavailable(str(exc)) from exc
     files: list[dict[str, Any]] = []
 
     def save(path: Path) -> None:
@@ -314,71 +246,40 @@ def create(job_id: str, log: LogFn) -> dict[str, Any]:
         })
 
     try:
-        linked = PASARGUARD_DATA / "db.sqlite3"
-        for p in [*db_dirs, *panel, *config, *(side_files(linked.resolve()) if linked.is_symlink() else [])]:
+        linked = REBECCA_DATA / "db.sqlite3"
+        extra = side_files(linked.resolve()) if linked.is_symlink() else []
+        for p in [*panel, *config, *extra, *_redirect_files()]:
             save(p)
-        for p in _redirect_files():
-            save(p)
+        if not database.sqlite:
+            rebecca_ops.dump_mysql(database, dest / "database.sql")
         _write_point(dest, {
-            "job_id": job_id, "created_at": time.time(), "services": services, "files": files, "complete": True,
+            "job_id": job_id, "created_at": time.time(), "running": running, "files": files, "complete": True,
             "redirect_active": _redirect_active(),
         })
-    except OSError as exc:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
         shutil.rmtree(dest, ignore_errors=True)
         raise RollbackUnavailable(str(exc)) from exc
     finally:
-        if services:
-            _compose("start", *services, timeout=240)
-            wait_databases_ready(log)
+        if running:
+            try:
+                rebecca_ops.start()
+            except RuntimeError as exc:  # not caused by the copy; the job starts it again anyway
+                log(f"The panel does not answer after the copy: {exc}")
     log(f"Rollback point ready in {time.monotonic() - started:.0f}s")
     return {"job_id": job_id, "path": str(dest), "size_bytes": need}
 
 
-def wait_databases_ready(log: LogFn, timeout: int = 120) -> bool:
-    """Wait until every container with a healthcheck reports healthy."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        ok, out = _compose("ps", "--format", "{{.Service}} {{.Health}}", timeout=60)
-        states = [ln.split() for ln in out.splitlines() if ln.strip()] if ok else []
-        if ok and not any(len(s) > 1 and s[1] in ("starting", "unhealthy") for s in states):
-            return True
-        time.sleep(1)
-    log("A database container is still starting — continuing")
-    return False
-
-
-def panel_health_urls() -> list[str]:
-    from app.services.env_migration import read_env_var
-
+def _server_size(database: rebecca_ops.Database) -> int:
+    """About how large a dump gets; also proves that the login works."""
+    if database.sqlite:
+        return 0
+    conn = rebecca_ops.connect(database)
     try:
-        env = (PASARGUARD_DIR / ".env").read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        env = ""
-    port = (read_env_var(env, "UVICORN_PORT") or "8000").strip()
-    if not port.isdigit():
-        port = "8000"
-    schemes = ("https", "http") if read_env_var(env, "UVICORN_SSL_CERTFILE") else ("http", "https")
-    return [f"{s}://127.0.0.1:{port}/health" for s in schemes]
-
-
-def panel_http_healthy(timeout: float = 3.0) -> bool:
-    """True when the panel itself answers /health on loopback."""
-    import ssl
-
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ctx),
-    )
-    for url in panel_health_urls():
-        try:
-            with opener.open(url, timeout=timeout) as resp:
-                if resp.status == 200:
-                    return True
-        except (urllib.error.URLError, OSError, ValueError):
-            continue
-    return False
+        cur = conn.cursor()
+        cur.execute("SELECT COALESCE(SUM(data_length),0) FROM information_schema.tables WHERE table_schema=DATABASE()")
+        return int(cur.fetchone()[0]) * 2  # numbers take more room as text
+    finally:
+        conn.close()
 
 
 def _swap_in(copy: Path, live: Path, *, keep_copy: bool) -> None:
@@ -436,15 +337,15 @@ def rollback(job_id: str, log: LogFn, *, keep: bool = False, health_timeout: int
     src = _point_dir(job_id)
     started = time.monotonic()
     log("Restoring the previous panel from the rollback point…")
-    _compose("down", "--remove-orphans", "-t", "30", timeout=240)
     try:
+        rebecca_ops.stop()
         files = point["files"]
         links = {item["link"][0]: item["link"][1] for item in files if item["link"]}
         saved = {item["path"] for item in files} | set(links)
         for link, target in links.items():
             _put_link_back(Path(link), target)
         # SQLite would replay side files of the failed job into the old database.
-        live = PASARGUARD_DATA / "db.sqlite3"
+        live = REBECCA_DATA / "db.sqlite3"
         for stale in {live, *side_files(live), *side_files(live.resolve())}:
             if str(stale) not in saved:
                 stale.unlink(missing_ok=True)
@@ -453,32 +354,31 @@ def rollback(job_id: str, log: LogFn, *, keep: bool = False, health_timeout: int
                 p.unlink(missing_ok=True)
         if "redirect_active" in point:  # not in points of an older version
             if not point["redirect_active"]:
-                _sh(["systemctl", "disable", "--now", "pg-redirect"], timeout=60)
+                _sh(["systemctl", "disable", "--now", "r-redirect"], timeout=60)
             for p in _redirect_files():
                 if str(p.resolve()) not in saved and p.exists():
                     shutil.rmtree(p) if p.is_dir() else p.unlink()
         for item in files:
             # The copy is kept until everything is back.
             _swap_in(src / item["copy"], Path(item["path"]), keep_copy=True)
-    except OSError as exc:
-        log(f"Rollback could not replace files: {exc}. The copy is kept at {src}")
+        if (src / "database.sql").is_file():  # .env is back, so this is the old database again
+            rebecca_ops.load_mysql(rebecca_ops.database(), src / "database.sql")
+    except Exception as exc:  # noqa: BLE001 - whatever it was, the copy must stay
+        log(f"Rollback could not put everything back: {exc}. The copy is kept at {src}")
         return {"ok": False, "reason": str(exc), "path": str(src)}
     if not keep:
         (src / "files_back").touch()
     if "redirect_active" in point:
         _redirect_back(point["redirect_active"])
-    services = point.get("services") or []
-    up_ok, out = _compose("up", "-d", *services, timeout=600)
-    if not up_ok:
-        log(f"docker compose up failed after rollback: {out[-400:]}")
-    healthy = not services
-    deadline = time.monotonic() + health_timeout
-    while not healthy and time.monotonic() < deadline:
-        healthy = panel_http_healthy()
-        if not healthy:
-            time.sleep(1)
+    healthy = not point.get("running")
+    if not healthy:
+        try:
+            rebecca_ops.start(timeout=health_timeout)
+            healthy = True
+        except RuntimeError as exc:
+            log(str(exc))
     if healthy:
-        state = "back and healthy" if services else "back; it was not running before, so it was not checked"
+        state = "back and healthy" if point.get("running") else "back; it was not running before, so it was not checked"
         log(f"Previous panel is {state} ({time.monotonic() - started:.0f}s)")
         if not keep:
             discard(job_id)

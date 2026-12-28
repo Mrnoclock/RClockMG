@@ -10,7 +10,7 @@ from .server import run_from_files
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="PGClockMG subscription URL redirect server")
+    parser = argparse.ArgumentParser(description="RClockMG subscription URL redirect server")
     parser.add_argument(
         "-c", "--config",
         default="/etc/pg-redirect/config.json",

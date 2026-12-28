@@ -1,7 +1,7 @@
 """Hiddify Manager: users and their old links.
 
 Hiddify builds its inbounds from templates on every apply, so there are none to copy.
-Users join the installed PasarGuard, whose own users and inbounds stay as they are.
+Users join the installed Rebecca, whose own users and inbounds stay as they are.
 """
 
 from __future__ import annotations
@@ -13,17 +13,17 @@ from pathlib import Path
 from app.services.panel_import.landing import Landing, _int, valid_uuid
 from app.services.panel_import.source_db import SourceDb
 
-MERGES = True  # keep the users and inbounds PasarGuard already has
+MERGES = True  # keep the users and inbounds Rebecca already has
 GROUP = "Hiddify"
 _GB = 1024**3
 _RESETS = {"daily": "day", "weekly": "week", "monthly": "month", "yearly": "year"}
-# What comes after /{path}/{uuid}/ in the links Hiddify hands out → PasarGuard client type.
+# What comes after /{path}/{uuid}/ in the links Hiddify hands out → Rebecca client type.
 SUFFIXES = {
-    "": "", "sub": "", "sub64": "links_base64", "all.txt": "", "sub.txt": "", "auto": "", "new": "",
-    "xray": "xray", "v2ray": "xray", "full-xray.json": "xray", "streisand": "",
-    "singbox": "sing_box", "sfa": "sing_box", "singbox.json": "sing_box", "full-singbox.json": "sing_box",
+    "": "", "sub": "", "sub64": "v2ray", "all.txt": "", "sub.txt": "", "auto": "", "new": "",
+    "xray": "v2ray-json", "v2ray": "v2ray-json", "full-xray.json": "v2ray-json", "streisand": "",
+    "singbox": "sing-box", "sfa": "sing-box", "singbox.json": "sing-box", "full-singbox.json": "sing-box",
     "clash": "clash", "clash/all.yml": "clash", "clash/normal/all.yml": "clash", "full-clash.yml": "clash",
-    "clashmeta": "clash_meta", "clash/meta/all.yml": "clash_meta", "full-clashmeta.yml": "clash_meta",
+    "clashmeta": "clash-meta", "clash/meta/all.yml": "clash-meta", "full-clashmeta.yml": "clash-meta",
 }
 
 

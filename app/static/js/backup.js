@@ -1,9 +1,8 @@
-/* PGClockMG Backup panel client */
+/* RClockMG Backup panel client */
 
 const ICONS = {
   shield: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l8 4v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V7l8-4z"/></svg>',
   db: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v6c0 1.7 3.1 3 7 3s7-1.3 7-3V6"/><path d="M5 12v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></svg>',
-  docker: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="10" width="4" height="4" rx="0.5"/><rect x="8" y="10" width="4" height="4" rx="0.5"/><rect x="13" y="10" width="4" height="4" rx="0.5"/><rect x="8" y="5" width="4" height="4" rx="0.5"/><path d="M3 16h14a4 4 0 0 0 4-4"/></svg>',
   disk: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="4" y="4" width="16" height="16" rx="2"/><circle cx="12" cy="12" r="3"/><path d="M4 9h16"/></svg>',
   cpu: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="7" y="7" width="10" height="10" rx="1.5"/><path d="M9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
   archive: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 7h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/><path d="M3 7l1.5-3h15L21 7"/><path d="M10 12h4"/></svg>',
@@ -12,7 +11,7 @@ const ICONS = {
   admins: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l7 4v5c0 4.2-2.8 7.2-7 8.8C7.8 19.2 5 16.2 5 12V7l7-4z"/><path d="M9.5 12l1.8 1.8L15 10"/></svg>',
   inbounds: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M4 12h12"/><path d="M12 6l6 6-6 6"/><path d="M20 5v14"/></svg>',
   hosts: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="8" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 8h.01M7 17h.01"/></svg>',
-  groups: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M8 10h8v10H8z"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+  services: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M8 10h8v10H8z"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
   clock: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   send: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M22 3L11 14"/><path d="M22 3l-7 19-3-8-8-3 18-8z"/></svg>',
   stream: '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="2" y="4" width="6" height="16" rx="1.5"/><rect x="16" y="4" width="6" height="16" rx="1.5"/><path d="M10 12h4"/><path d="M12 9.5L14.5 12 12 14.5"/></svg>',
@@ -40,7 +39,7 @@ const I18N = {
     errWeakPass: "رمز ضعیف است. حداقل ۱۲ کاراکتر با حرف بزرگ، کوچک، عدد و نماد بگذارید.",
     errBadPass: "رمز اشتباه است.",
     errThrottle: "تلاش‌های زیاد — چند دقیقه صبر کنید و دوباره امتحان کنید.",
-    errServer: "خطای سرور. لاگ را ببینید: journalctl -u pg-backup -n 50",
+    errServer: "خطای سرور. لاگ را ببینید: journalctl -u r-backup -n 50",
     errNetwork: "قطع لحظه‌ای ارتباط — در حال تلاش مجدد…",
     errUnauthorized: "نشست منقضی شده — دوباره وارد شوید.",
     errSetupRequired: "اول باید رمز پنل بکاپ را تنظیم کنید.",
@@ -62,10 +61,10 @@ const I18N = {
     btnLogin: "ورود",
     dashH2: "داشبورد",
     dashDesc: "وضعیت سرور، پنل و آخرین بکاپ را یکجا ببینید.",
-    dashPgTitle: "وضعیت PasarGuard",
-    dashPgSubOk: "پنل روی این سرور نصب است و آماده بکاپ‌گیری است.",
-    dashPgSubMissing: "PasarGuard پیدا نشد. اول پنل را روی سرور نصب کنید.",
-    btnOpenPanel: "ورود به پنل PasarGuard",
+    dashRTitle: "وضعیت Rebecca",
+    dashRSubOk: "پنل روی این سرور نصب است و آماده بکاپ‌گیری است.",
+    dashRSubMissing: "Rebecca پیدا نشد. اول پنل را روی سرور نصب کنید.",
+    btnOpenPanel: "ورود به پنل Rebecca",
     updateBannerTitle: "نسخه جدید آماده است",
     updateBannerSub: "نسخه {latest} منتشر شده. از تنظیمات می‌توانید به‌روزرسانی کنید.",
     btnUpdateGo: "رفتن به آپدیت",
@@ -82,11 +81,11 @@ const I18N = {
     updateApplying: "در حال نصب به‌روزرسانی…",
     updateDone: "به‌روزرسانی نصب شد. سرویس در حال راه‌اندازی دوباره است.",
     updateFail: "به‌روزرسانی انجام نشد",
-    updateNoAnswer: "پنل بعد از به‌روزرسانی پاسخ نداد؛ وضعیت سرویس pg-backup را بررسی کنید",
+    updateNoAnswer: "پنل بعد از به‌روزرسانی پاسخ نداد؛ وضعیت سرویس r-backup را بررسی کنید",
     updateCheckFail: "بررسی آپدیت انجام نشد",
     errorCleared: "خطا پاک شد",
     secHealthTitle: "سلامت سرور و بکاپ",
-    secPgTitle: "جزئیات پنل",
+    secRTitle: "جزئیات پنل",
     secStatsTitle: "آمار زنده پنل",
     secBackupStatusTitle: "وضعیت بکاپ و ارسال",
     btnBackupNow: "بکاپ کامل همین حالا",
@@ -227,14 +226,13 @@ const I18N = {
     admins: "ادمین",
     inbounds: "اینباند",
     hosts: "هاست",
-    groups: "گروه",
+    services: "سرویس",
     db: "دیتابیس",
     lastBackup: "آخرین بکاپ",
     noLast: "هنوز بکاپی گرفته نشده",
     size: "حجم",
     time: "زمان",
-    healthPg: "PasarGuard",
-    healthDocker: "Docker",
+    healthR: "Rebecca",
     healthDisk: "فضای بکاپ",
     healthMem: "رم آزاد",
     healthCpu: "CPU / Load",
@@ -282,7 +280,7 @@ const I18N = {
     errWeakPass: "Weak password. Use at least 12 characters with upper, lower, digit, and symbol.",
     errBadPass: "Wrong password.",
     errThrottle: "Too many attempts — wait a few minutes and try again.",
-    errServer: "Server error. Check logs: journalctl -u pg-backup -n 50",
+    errServer: "Server error. Check logs: journalctl -u r-backup -n 50",
     errNetwork: "Brief connection drop — retrying…",
     errUnauthorized: "Session expired — sign in again.",
     errSetupRequired: "Set the backup panel password first.",
@@ -304,10 +302,10 @@ const I18N = {
     btnLogin: "Sign in",
     dashH2: "Dashboard",
     dashDesc: "See server health, panel status, and the latest backup in one place.",
-    dashPgTitle: "PasarGuard status",
-    dashPgSubOk: "The panel is installed on this server and ready for backups.",
-    dashPgSubMissing: "PasarGuard was not found. Install the panel on this server first.",
-    btnOpenPanel: "Open PasarGuard panel",
+    dashRTitle: "Rebecca status",
+    dashRSubOk: "The panel is installed on this server and ready for backups.",
+    dashRSubMissing: "Rebecca was not found. Install the panel on this server first.",
+    btnOpenPanel: "Open Rebecca panel",
     updateBannerTitle: "Update available",
     updateBannerSub: "Version {latest} is available. You can update from Settings.",
     btnUpdateGo: "Go to update",
@@ -324,11 +322,11 @@ const I18N = {
     updateApplying: "Installing update…",
     updateDone: "Update installed. The service is restarting.",
     updateFail: "Update failed",
-    updateNoAnswer: "the panel did not answer after the update; check the pg-backup service",
+    updateNoAnswer: "the panel did not answer after the update; check the r-backup service",
     updateCheckFail: "Could not check for updates",
     errorCleared: "Error cleared",
     secHealthTitle: "Server & backup health",
-    secPgTitle: "Panel details",
+    secRTitle: "Panel details",
     secStatsTitle: "Live panel stats",
     secBackupStatusTitle: "Backup & delivery",
     btnBackupNow: "Create full backup now",
@@ -469,14 +467,13 @@ const I18N = {
     admins: "Admins",
     inbounds: "Inbounds",
     hosts: "Hosts",
-    groups: "Groups",
+    services: "Services",
     db: "Database",
     lastBackup: "Last backup",
     noLast: "No backup yet",
     size: "Size",
     time: "Time",
-    healthPg: "PasarGuard",
-    healthDocker: "Docker",
+    healthR: "Rebecca",
     healthDisk: "Backup disk",
     healthMem: "Free RAM",
     healthCpu: "CPU / Load",
@@ -524,7 +521,7 @@ const I18N = {
     errWeakPass: "Слабый пароль. Минимум 12 символов: заглавные, строчные, цифра и спецсимвол.",
     errBadPass: "Неверный пароль.",
     errThrottle: "Слишком много попыток — подождите несколько минут.",
-    errServer: "Ошибка сервера. Смотрите: journalctl -u pg-backup -n 50",
+    errServer: "Ошибка сервера. Смотрите: journalctl -u r-backup -n 50",
     errNetwork: "Краткий обрыв связи — повтор…",
     errUnauthorized: "Сессия истекла — войдите снова.",
     errSetupRequired: "Сначала задайте пароль панели бэкапа.",
@@ -546,10 +543,10 @@ const I18N = {
     btnLogin: "Войти",
     dashH2: "Панель",
     dashDesc: "Статус сервера, панели и последнего бэкапа в одном месте.",
-    dashPgTitle: "Статус PasarGuard",
-    dashPgSubOk: "Панель установлена на этом сервере и готова к бэкапу.",
-    dashPgSubMissing: "PasarGuard не найден. Сначала установите панель на сервере.",
-    btnOpenPanel: "Открыть панель PasarGuard",
+    dashRTitle: "Статус Rebecca",
+    dashRSubOk: "Панель установлена на этом сервере и готова к бэкапу.",
+    dashRSubMissing: "Rebecca не найден. Сначала установите панель на сервере.",
+    btnOpenPanel: "Открыть панель Rebecca",
     updateBannerTitle: "Доступно обновление",
     updateBannerSub: "Вышла версия {latest}. Обновить можно в Настройках.",
     btnUpdateGo: "К обновлению",
@@ -566,11 +563,11 @@ const I18N = {
     updateApplying: "Установка обновления…",
     updateDone: "Обновление установлено. Сервис перезапускается.",
     updateFail: "Обновление не удалось",
-    updateNoAnswer: "панель не ответила после обновления; проверьте службу pg-backup",
+    updateNoAnswer: "панель не ответила после обновления; проверьте службу r-backup",
     updateCheckFail: "Не удалось проверить обновление",
     errorCleared: "Ошибка удалена",
     secHealthTitle: "Здоровье сервера и бэкапа",
-    secPgTitle: "Детали панели",
+    secRTitle: "Детали панели",
     secStatsTitle: "Живая статистика",
     secBackupStatusTitle: "Бэкап и доставка",
     btnBackupNow: "Сделать полный бэкап сейчас",
@@ -711,14 +708,13 @@ const I18N = {
     admins: "Админы",
     inbounds: "Inbounds",
     hosts: "Hosts",
-    groups: "Groups",
+    services: "Сервисы",
     db: "БД",
     lastBackup: "Последний бэкап",
     noLast: "Пока нет бэкапа",
     size: "Размер",
     time: "Время",
-    healthPg: "PasarGuard",
-    healthDocker: "Docker",
+    healthR: "Rebecca",
     healthDisk: "Диск бэкапа",
     healthMem: "Свободная RAM",
     healthCpu: "CPU / Load",
@@ -770,7 +766,7 @@ function storageSet(key, value) {
   }
 }
 
-let lang = storageGet("pg_backup_lang", "fa") || "fa";
+let lang = storageGet("r_backup_lang", "fa") || "fa";
 let setupMode = false;
 let pollTimer = null;
 let backupProgressFadeTimer = null;
@@ -880,7 +876,7 @@ function t(key) {
 
 function setBackupLang(next) {
   lang = next;
-  storageSet("pg_backup_lang", next);
+  storageSet("r_backup_lang", next);
   document.documentElement.lang = next;
   document.documentElement.dir = next === "fa" ? "rtl" : "ltr";
   syncLangMenu(next);
@@ -956,7 +952,7 @@ function applyI18n() {
   const map = [
     ["tabDash", "tabDash"], ["tabList", "tabList"], ["tabSettings", "tabSettings"],
     ["btnLogout", "logout"], ["lblPassword", "lblPassword"], ["lblPasswordConfirm", "lblPasswordConfirm"],
-    ["authPolicy", "authPolicy"], ["dashPgTitle", "dashPgTitle"],
+    ["authPolicy", "authPolicy"], ["dashRTitle", "dashRTitle"],
     ["dashH2", "dashH2"], ["dashDesc", "dashDesc"],
     ["btnBackupNowList", "btnBackupNow"],
     ["listH2", "listH2"], ["listDesc", "listDesc"],
@@ -1251,7 +1247,7 @@ async function boot() {
     finishBoot();
     if (!document.querySelector(".panel.active")) showPanel("panel-auth");
   }, 5000);
-  window.__pgBootSafety = safety;
+  window.__rBootSafety = safety;
 
   try {
     // Paint i18n first while panels are still hidden, then reveal ASAP.
@@ -1300,9 +1296,9 @@ async function boot() {
 }
 
 function finishBoot() {
-  if (window.__pgBootSafety) {
-    clearTimeout(window.__pgBootSafety);
-    window.__pgBootSafety = null;
+  if (window.__rBootSafety) {
+    clearTimeout(window.__rBootSafety);
+    window.__rBootSafety = null;
   }
   document.documentElement.classList.remove("is-booting");
   document.body.classList.add("is-booted");
@@ -1352,22 +1348,22 @@ async function refreshDashboard() {
   const access = data.panel_access || {};
   const tg = data.telegram || {};
   const sched = data.schedule || {};
-  const installed = data.pasarguard_installed;
+  const installed = data.rebecca_installed;
 
-  const pgCard = document.getElementById("dashPgCard");
-  pgCard.className = "info-box backup-section-card backup-pg-card backup-status-card";
-  pgCard.classList.toggle("is-detailed", true);
-  const pgIcon = document.getElementById("dashPgIcon");
-  if (pgIcon) {
-    pgIcon.className = installed ? "choice-icon icon-tone-blue" : "choice-icon icon-tone-yellow";
+  const rCard = document.getElementById("dashRCard");
+  rCard.className = "info-box backup-section-card backup-r-card backup-status-card";
+  rCard.classList.toggle("is-detailed", true);
+  const rIcon = document.getElementById("dashRIcon");
+  if (rIcon) {
+    rIcon.className = installed ? "choice-icon icon-tone-blue" : "choice-icon icon-tone-yellow";
   }
-  document.getElementById("dashPgSub").textContent = installed ? t("dashPgSubOk") : t("dashPgSubMissing");
+  document.getElementById("dashRSub").textContent = installed ? t("dashRSubOk") : t("dashRSubMissing");
 
-  const specs = document.getElementById("dashPgSpecs");
-  const panelPath = access.dashboard_path || access.root_path || "/dashboard/";
+  const specs = document.getElementById("dashRSpecs");
+  const panelPath = access.dashboard_path || "/dashboard/";
   specs.innerHTML = [
-    ["PasarGuard", installed ? "OK" : "—"],
-    [t("db"), access.db_type || sys.pasarguard_db || "—"],
+    ["Rebecca", installed ? "OK" : "—"],
+    [t("db"), access.db_type || sys.rebecca_db || "—"],
     [t("port"), access.port || "—"],
     ["Path", panelPath],
     [t("ssl"), access.ssl == null ? "—" : (access.ssl ? t("yes") : t("no"))],
@@ -1379,10 +1375,10 @@ async function refreshDashboard() {
     </div>
   `).join("");
 
-  const actions = document.getElementById("dashPgActions");
+  const actions = document.getElementById("dashRActions");
   const btnPanel = document.getElementById("btnOpenPanel");
-  const urlEl = document.getElementById("dashPgUrl");
-  const panelUrl = access.login_url || access.url || access.public_url || access.public_http_url || "";
+  const urlEl = document.getElementById("dashRUrl");
+  const panelUrl = access.login_url || access.url || access.public_url || "";
   if (actions && btnPanel && urlEl) {
     if (installed && panelUrl) {
       actions.hidden = false;
@@ -1409,21 +1405,12 @@ async function refreshDashboard() {
     metricCard({
       tone: "icon-tone-blue",
       icon: ICONS.shield,
-      label: t("healthPg"),
+      label: t("healthR"),
       value: installed ? t("healthOk") : t("healthMissing"),
       status: installed ? "ok" : "warn",
       valueLtr: false,
-      sub: access.db_type || sys.pasarguard_db || "—",
+      sub: access.db_type || sys.rebecca_db || "—",
       hintLtr: true,
-    }),
-    metricCard({
-      tone: "icon-tone-cyan",
-      icon: ICONS.docker,
-      label: t("healthDocker"),
-      value: sys.docker ? t("healthOk") : t("healthMissing"),
-      status: sys.docker ? "ok" : "off",
-      valueLtr: false,
-      subHtml: `${esc(t("profile"))}: <bdi dir="ltr">${esc(health.profile || "—")}</bdi>`,
     }),
     metricCard({
       tone: "icon-tone-orange",

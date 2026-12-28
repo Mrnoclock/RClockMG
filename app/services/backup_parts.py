@@ -640,7 +640,7 @@ def repack_clean_zip(src: Path, dest: Path, heals: HealReport, *, allow_large: b
         # Only unwrap generic wrapper names — keep real panel trees.
         if only.name.lower() in {
             "backup", "backups", "extract", "extracted", "tmp", "temp",
-            "download", "downloads", "pasarguard-backup", "pg-backup",
+            "download", "downloads", "rebecca-backup", "r-backup",
         }:
             root = only
             heals.add(
@@ -764,7 +764,7 @@ def assemble_part_paths(
         )
 
     heals = HealReport()
-    tmp_dir = Path(tempfile.mkdtemp(prefix="pg-parts-assemble-", dir=preferred_temp_dir()))
+    tmp_dir = Path(tempfile.mkdtemp(prefix="r-parts-assemble-", dir=preferred_temp_dir()))
     try:
         expanded = _expand_inputs(items, tmp_dir / "expanded", heals)
 

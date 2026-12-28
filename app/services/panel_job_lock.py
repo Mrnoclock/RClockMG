@@ -1,4 +1,4 @@
-"""Shared busy-gate for panel-mutating jobs (migrate + PasarGuard restore).
+"""Shared busy-gate for panel-mutating jobs (migrate + Rebecca restore).
 
 In-memory gate (running job objects) plus an on-disk ``.panel_busy`` lock so the
 backup scheduler / manual backup create can skip while restore/migrate runs.
@@ -17,8 +17,8 @@ from typing import Any, Literal
 from app.config import (
     BACKUP_HOME,
     BASE_DIR,
-    PG_BACKUP_INSTALL_DIR,
-    PG_MIGRATOR_INSTALL_DIR,
+    R_BACKUP_INSTALL_DIR,
+    R_MIGRATOR_INSTALL_DIR,
 )
 from app.services.migrators.base import MigrationJob
 
@@ -63,7 +63,7 @@ class PanelBusyLocked(RuntimeError):
 def get_running_panel_job() -> RunningPanelJob | None:
     """Return the active migrate or restore job, if any."""
     from app.services.orchestrator import get_running_migration_job
-    from app.services.pg_restore import get_running_restore_job
+    from app.services.panel_restore import get_running_restore_job
 
     from app.services.safe_run import get_running_recovery_job
 
@@ -145,8 +145,8 @@ def _candidate_lock_paths(filename: str, primary: Path) -> list[Path]:
         primary,
         BACKUP_HOME / filename,
         BASE_DIR / filename,
-        PG_MIGRATOR_INSTALL_DIR / filename,
-        PG_BACKUP_INSTALL_DIR / filename,
+        R_MIGRATOR_INSTALL_DIR / filename,
+        R_BACKUP_INSTALL_DIR / filename,
     ]
     out: list[Path] = []
     seen: set[str] = set()
@@ -293,7 +293,7 @@ def try_pre_restore_backup(log_fn=None) -> dict[str, Any] | None:
 
     Exempt from the panel busy lock (called before the lock is written).
     Callers must run this via ``asyncio.to_thread`` so the event loop stays free.
-    Set ``PG_PRE_RESTORE_BACKUP=0`` to skip.
+    Set ``R_PRE_RESTORE_BACKUP=0`` to skip.
     """
     def _log(msg: str) -> None:
         if log_fn:
@@ -302,16 +302,16 @@ def try_pre_restore_backup(log_fn=None) -> dict[str, Any] | None:
             except Exception:
                 pass
 
-    flag = os.environ.get("PG_PRE_RESTORE_BACKUP", "1").strip().lower()
+    flag = os.environ.get("R_PRE_RESTORE_BACKUP", "1").strip().lower()
     if flag in ("0", "false", "no", "off"):
-        _log("Pre-restore safety backup skipped: PG_PRE_RESTORE_BACKUP=0")
+        _log("Pre-restore safety backup skipped: R_PRE_RESTORE_BACKUP=0")
         return None
 
     try:
-        from app.services.prerequisites import is_pasarguard_installed
+        from app.services.rebecca_ops import installed
 
-        if not is_pasarguard_installed():
-            _log("Pre-restore safety backup skipped: PasarGuard is not installed")
+        if not installed():
+            _log("Pre-restore safety backup skipped: Rebecca is not installed")
             return None
     except Exception as exc:
         _log(f"Pre-restore safety backup skipped: {exc}")

@@ -51,10 +51,6 @@ class MigrationJob:
         self._callbacks: list[Callable] = []
         # Outcome of the automatic rollback after a failed attempt.
         self.rollback: dict | None = None
-        # Certificates of cores that had to be moved or replaced.
-        self.core_certs: dict | None = None
-        # What the panel's schema upgrade changed on the way (see schema_upgrade.py).
-        self.schema_report: dict = {}
         self._secrets: set[str] = set()
         # Interactive question for the wizard (e.g. which of two backup DBs to restore).
         self.pending_choice: dict | None = None
@@ -162,7 +158,6 @@ class BaseMigrator(ABC):
     def __init__(self, job: MigrationJob, params: dict | None = None):
         self.job = job
         self.params = params or {}
-        self.copy_report: dict | None = None
 
     @abstractmethod
     async def run(self, params: dict) -> dict:
@@ -178,24 +173,9 @@ class BaseMigrator(ABC):
     ) -> tuple[bool, str]:
         """Run a command as argv list (exec) or shell string.
 
-        ``db_auth`` probes pass shell strings (``cd ... && docker compose exec...``).
-        Passing those to ``create_subprocess_exec`` iterates the string character-by-
-        character and fails with FileNotFoundError — same shell support as restore.
-
         quiet=True: capture stdout without echoing every line / ``$ cmd`` into the
         job log (required for health-check polls during heavy MySQL DDL).
         """
         return await run_command(
             cmd, log=self.job.log, cwd=cwd, timeout=timeout, quiet=quiet,
         )
-
-    def _backup_file(self, path, backup_dir) -> str | None:
-        from pathlib import Path
-        import shutil
-        p = Path(path)
-        if not p.exists():
-            return None
-        dest = Path(backup_dir) / f"{p.name}.bak.{self.job.job_id}"
-        shutil.copy2(p, dest)
-        self.job.log(f"Backup: {p} -> {dest}")
-        return str(dest)

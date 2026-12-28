@@ -1,1 +1,1 @@
-# PG-Migrator — PasarGuard Panel Migration Wizard
+# RClockMG — Rebecca Panel Migration Wizard

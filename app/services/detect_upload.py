@@ -6,9 +6,11 @@ Only table names and columns are read, so it is quick and nothing is imported.
 from __future__ import annotations
 
 import gzip
+import io
 import re
 import zlib
 from pathlib import Path
+from typing import Iterable
 
 from app.services.panel_import import identify
 from app.services.panel_import.source_db import _head, candidates, dump_engine, is_sqlite, open_json, open_sqlite
@@ -53,66 +55,59 @@ def dump_cut_off(path: Path) -> bool:
 class DumpSchema:
     """Tables and columns of an SQL dump, with the interface ``matches`` needs."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path | None = None):
         self.tables: dict[str, set[str]] = {}
         self.row_counts: dict[str, int] = {}
-        try:
-            self._read(path)
-        except (EOFError, zlib.error):
-            pass  # cut off: what was read still names the panel, ``dump_cut_off`` refuses it
+        if path:
+            try:
+                with (gzip.open if path.suffix.lower() == ".gz" else open)(path, "rb") as fh:
+                    self.read(fh)
+            except (EOFError, zlib.error):
+                pass  # cut off: what was read still names the panel, ``dump_cut_off`` refuses it
 
-    def _read(self, path: Path) -> None:
+    def read(self, lines: Iterable[bytes]) -> None:
         current = copying = inserting = None
-        opener = gzip.open if path.suffix.lower() == ".gz" else open
-        with opener(path, "rb") as fh:
-            for raw in fh:
-                if copying:
-                    if raw.startswith(b"\\."):
-                        copying = None
-                    else:
-                        self.row_counts[copying] += 1
-                    continue
-                if raw.startswith(b"(") and inserting:  # newer dumps: one row per line
-                    self.row_counts[inserting] += 1
-                    continue
-                inserting = None
-                head = raw[:400].decode("utf-8", errors="ignore")
-                if current:
-                    if head.lstrip().startswith(")"):
-                        current = None
-                    elif (m := _COLUMN.match(head)) and m.group(1).upper() not in _SKIP:
-                        self.tables[current].add(m.group(1))
-                    continue
-                if m := _CREATE.match(head):
-                    current = m.group(1)
-                    self.tables.setdefault(current, set())
-                elif m := _ROWS.match(head):
-                    name = m.group(1)
-                    if head[:4].upper() == "COPY":
-                        copying = name
-                        self.row_counts.setdefault(name, 0)
-                    else:
-                        same_line = 0 if raw.rstrip().endswith(b"VALUES") else raw.count(b"),(") + 1
-                        self.row_counts[name] = self.row_counts.get(name, 0) + same_line
-                        inserting = name
+        for raw in lines:
+            if copying:
+                if raw.startswith(b"\\."):
+                    copying = None
+                else:
+                    self.row_counts[copying] += 1
+                continue
+            if raw.startswith(b"(") and inserting:  # newer dumps: one row per line
+                self.row_counts[inserting] += 1
+                continue
+            inserting = None
+            head = raw[:400].decode("utf-8", errors="ignore")
+            if current:
+                if head.lstrip().startswith(")"):
+                    current = None
+                elif (m := _COLUMN.match(head)) and m.group(1).upper() not in _SKIP:
+                    self.tables[current].add(m.group(1))
+                continue
+            if m := _CREATE.match(head):
+                current = m.group(1)
+                self.tables.setdefault(current, set())
+            elif m := _ROWS.match(head):
+                name = m.group(1)
+                if head[:4].upper() == "COPY":
+                    copying = name
+                    self.row_counts.setdefault(name, 0)
+                else:
+                    same_line = 0 if raw.rstrip().endswith(b"VALUES") else raw.count(b"),(") + 1
+                    self.row_counts[name] = self.row_counts.get(name, 0) + same_line
+                    inserting = name
 
     def has(self, *names: str) -> bool:
         return all(n in self.tables for n in names)
 
 
 def _panel_of(schema) -> str | None:
-    # The second pair also names a dump that breaks off before its users.
-    if (
-        schema.has("core_configs", "users") or schema.has("core_configs", "client_templates")
-        or schema.has("users", "users_groups_association")
-    ):
-        return "pasarguard"
-    found = identify(schema)
-    if found:
-        return found
-    if schema.has("users", "proxies", "inbounds") and "status" in schema.tables["users"]:
-        return "marzban"
-    return None
+    # The newest tables first: Rebecca also has most of those it was made from.
+    if schema.has("users") and (schema.has("service_hosts") or schema.has("goose_db_version", "services")):
+        return "rebecca"
+    # Also names a dump that breaks off before its users.
+    return identify(schema) or ("pasarguard" if schema.has("core_configs", "client_templates") else None)
 
 
 def identify_database(path: Path) -> dict | None:
@@ -139,8 +134,13 @@ def identify_database(path: Path) -> dict | None:
     if not engine:
         return None
     with open(path, "rb") as fh:
-        if fh.read(5) == b"PGDMP":  # compressed pg_dump: only pg_restore can read it
-            return {"panel": None, "engine": engine, "users": None, "file": path.name}
+        # A compressed pg_dump begins with its table definitions as plain text.
+        packed = fh.read(1 << 22) if fh.read(5) == b"PGDMP" else b""
+    if packed:
+        schema = DumpSchema()
+        schema.read(io.BytesIO(packed.replace(b"CREATE TABLE", b"\nCREATE TABLE")))
+        panel = _panel_of(schema)
+        return {"panel": panel, "engine": engine, "users": None, "file": path.name} if panel else None
     schema = DumpSchema(path)
     panel = _panel_of(schema)
     if not panel:
