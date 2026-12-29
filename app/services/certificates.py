@@ -56,8 +56,8 @@ def cert_info(cert: Path) -> dict[str, Any]:
         data = ssl._ssl._test_decode_cert(str(cert))  # type: ignore[attr-defined]
     except Exception:  # noqa: BLE001 - private helper: any failure means "unknown"
         return {"names": set(), "expires": 0, "self_signed": False}
-    names = {str(v).lower() for _k, v in data.get("subjectAltName", ())}
-    names |= {
+    names = {str(v).lower() for k, v in data.get("subjectAltName", ()) if k in {"DNS", "IP Address"}}
+    names = names or {
         str(v).lower() for rdn in data.get("subject", ()) for k, v in rdn if k == "commonName"
     }
     try:
@@ -74,6 +74,42 @@ def _covers(names: set[str], domain: str) -> bool:
 
 def covers(cert: Path, domain: str) -> bool:
     return _covers(cert_info(cert)["names"], domain)
+
+
+def nginx_pair(domain: str, root: Path = Path("/etc/nginx")) -> tuple[Path, Path] | None:
+    """Find a matching certificate referenced by the local reverse proxy.
+
+    Only read local nginx configuration, never paths from an uploaded nginx
+    config. A proxy's key and full chain often live in separate directories.
+    """
+    if not domain:
+        return None
+    directive = re.compile(
+        r"""(?:^|[;{}])\s*ssl_certificate(?P<key>_key)?\s+["']?(?P<path>/[^"';\n$]+?)["']?\s*(?=;)""",
+        re.MULTILINE,
+    )
+    configs = [root / "nginx.conf", *sorted(root.glob("conf.d/*.conf")), *sorted(root.glob("sites-enabled/*"))]
+    for path in configs:
+        try:
+            if not path.is_file() or path.stat().st_size > 1024 * 1024:
+                continue
+            text = re.sub(r"#[^\n]*", "", path.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        certs: list[Path] = []
+        keys: list[Path] = []
+        for match in directive.finditer(text):
+            (keys if match["key"] else certs).append(Path(match["path"]))
+        for cert in certs:
+            if not cert.is_file():
+                continue
+            info = cert_info(cert)
+            if info["expires"] <= time.time() or not _covers(info["names"], domain):
+                continue
+            for key in keys:
+                if key.is_file() and pair_ok(cert, key):
+                    return cert, key
+    return None
 
 
 def iter_pairs(roots: Iterable[Path]) -> Iterator[tuple[Path, Path]]:

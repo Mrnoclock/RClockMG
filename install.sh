@@ -751,6 +751,13 @@ copy_app_files() {
     [[ -f "${src}/app/services/rebecca_ops.py" ]] || fail "${repo} @ ${branch} is not the Rebecca edition of RClockMG. Run install.sh from the folder that has it."
   fi
 
+  # Check the checkout before replacing a working wizard or its redirect.
+  if [[ "$target" == "$INSTALL_DIR" ]]; then
+    local module
+    for module in __init__ __main__ server mapping config base_url bundle renew; do
+      [[ -s "${src}/tools/r_redirect/${module}.py" ]] || fail "Incomplete checkout: missing tools/r_redirect/${module}.py"
+    done
+  fi
   # Whole, not merged: a module that is gone must not stay behind.
   rm -rf "${target}/app"
   cp -r "${src}/app" "${target}/"
@@ -766,9 +773,6 @@ copy_app_files() {
   rm -rf /tmp/r-migrator-src
 
   [[ -f "${target}/app/main.py" ]] || fail "Application files not found after sync."
-  if [[ "$target" == "$INSTALL_DIR" ]]; then
-    [[ -f "${tools_dir}/r_redirect/__main__.py" ]] || warn "tools/r_redirect missing — old sub link redirect may fail"
-  fi
   ok "Application synced to ${target}"
 }
 

@@ -12,6 +12,9 @@ tools/*
 # Ship native redirect with the app (cloned PasarGuard tools stay ignored)
 !tools/pg_redirect/
 !tools/pg_redirect/**
+!tools/r_redirect/
+tools/r_redirect/*
+!tools/r_redirect/*.py
 tools/pg_redirect/**/__pycache__/
 tools/pg_redirect/**/*.pyc
 

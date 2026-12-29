@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -75,7 +76,24 @@ class PanelImportMigrator(ImportBase):
 
             job.set_progress(50, "Checking certificates...")
             certs = {} if merge else await asyncio.to_thread(core_certs.transfer, land, files["roots"], job.log)
+            if old["https"] and old.get("more_domains"):
+                # With no SNI (notably IP links), the first certificate is served.
+                # Prefer the selected link host when it is one of the source domains.
+                chosen = _public_host({"domain": params.get("redirect_domain")})
+                if chosen and chosen in old["more_domains"]:
+                    old["more_domains"] = [old["domain"], *(d for d in old["more_domains"] if d != chosen)]
+                    old["domain"] = chosen
             old_pair = await asyncio.to_thread(self._old_link_certificate, old, files["roots"])
+            require_tls = (
+                panel in {"hiddify", "remnawave"} and old["https"] and links_map
+                and params.get("install_redirect", True)
+            )
+            if require_tls and not old_pair and not params.get("enable_certbot"):
+                raise RuntimeError(
+                    "No matching TLS certificate for the old HTTPS link. Nothing was replaced. "
+                    "Include the proxy's full chain "
+                    "and private key in certs/ in the backup, or enable Certbot for the old domain."
+                )
             keep_earlier = merge or self._older_links_still_fit(land)
 
             job.set_progress(58, "Stopping the panels...")
@@ -96,6 +114,10 @@ class PanelImportMigrator(ImportBase):
             self._adopt_certificate(params, old, old_pair)
             public = await asyncio.to_thread(self._apply_redirect_public_base, params, land, old_sub_host=old.get("domain") or "")
             certbot = public.get("certbot") or {}
+            if require_tls and not old_pair:
+                old_pair = await asyncio.to_thread(self._old_link_certificate, old, files["roots"])
+                if not old_pair:
+                    raise RuntimeError("Certbot did not provide a matching certificate for the old HTTPS link.")
 
             job.set_progress(65, f"Writing the new {target.engine} database...")
             if links_map.get("mappings"):  # else the links are not listed one by one
@@ -252,6 +274,15 @@ class PanelImportMigrator(ImportBase):
                         return cert, key
                     own = own or (cert, key)
         # A web server in front of the panel has a certificate of its own.
+        if host and old["https"]:
+            proxy = certificates.nginx_pair(host)
+            if proxy:
+                return proxy
+            env = rebecca_ops.env_text()
+            cert, key = (Path(read_env_var(env, k) or "/-") for k in ("UVICORN_SSL_CERTFILE", "UVICORN_SSL_KEYFILE"))
+            if (certificates.pair_ok(cert, key) and certificates.covers(cert, host)
+                    and certificates.cert_info(cert)["expires"] > time.time()):
+                return cert, key
         return (host and self._trusted_pair(host, roots)) or own
 
     def _trusted_pair(self, host: str, roots: list[Path]) -> tuple[Path, Path] | None:
@@ -259,8 +290,8 @@ class PanelImportMigrator(ImportBase):
         pair = certificates.find_pair(host, self._certificate_roots(roots))
         if pair and certificates.cert_info(pair[0])["self_signed"] and pair[0].is_relative_to(REBECCA_DATA / "certs"):
             # A self-signed one that the old panel itself used is still better than none.
-            return certificates.find_pair(host, [*roots, *certificates.KNOWN_ROOTS])
-        return pair
+            pair = certificates.find_pair(host, [*roots, *certificates.KNOWN_ROOTS])
+        return pair if pair and certificates.cert_info(pair[0])["expires"] > time.time() else None
 
     @staticmethod
     def _certificate_roots(roots: list[Path]) -> list[Path]:
@@ -268,7 +299,7 @@ class PanelImportMigrator(ImportBase):
 
     def _more_certificates(self, old: dict, roots: list[Path]) -> list[tuple[Path, Path]]:
         """For the other domains the old panel handed out links with."""
-        found = (self._trusted_pair(d, roots) for d in old.get("more_domains") or [])
+        found = (certificates.nginx_pair(d) or self._trusted_pair(d, roots) for d in old.get("more_domains") or [])
         return list(dict.fromkeys(p for p in found if p))
 
     def _adopt_certificate(self, params: dict, old: dict, pair: tuple[Path, Path] | None) -> None:
@@ -289,6 +320,11 @@ class PanelImportMigrator(ImportBase):
             self._warn("certificate_adopted", host=host)
             if not params.get("redirect_domain") and host_points_to_this_server(host):
                 params["redirect_domain"], params["redirect_scheme"] = host, "https"
+            elif int(params.get("redirect_port") or rebecca_ops.port()) == rebecca_ops.port():
+                # The wizard may still have the HTTP defaults from before adoption.
+                params["redirect_scheme"] = "https"
+                if str(params.get("redirect_domain") or "").startswith("http://"):
+                    params["redirect_domain"] = "https://" + params["redirect_domain"][7:]
 
     def _make_room_for_old_port(self, params: dict, old: dict) -> bool:
         """Old links and Rebecca may use the same port (8000): move Rebecca."""
