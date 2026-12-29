@@ -187,14 +187,14 @@ def load(dump: Path, target: Path, *, postgres: bool) -> None:
             elif match := _CREATE.match(line):
                 schema, name = match.groups()
                 if schema in (None, "public") or not postgres or name == "hypertable":
-                    out.create(name, _columns(line, match.end(), lines))
+                    out.create(name, _columns(line, match.end(), lines, postgres))
             elif match := _USE.match(line):
                 out.flush()
                 out.database += 1
     out.finish()
 
 
-def _columns(line: str, start: int, lines: Iterator[str]) -> dict[str, str]:
+def _columns(line: str, start: int, lines: Iterator[str], postgres: bool = False) -> dict[str, str]:
     columns: dict[str, str] = {}
     rest = line[start:].strip()
     if rest:  # everything on one line, which no dump tool does
@@ -202,7 +202,12 @@ def _columns(line: str, start: int, lines: Iterator[str]) -> dict[str, str]:
     for row in lines:
         if row.lstrip().startswith(")"):
             break
-        if (m := _COLUMN.match(row)) and m[1].upper() not in _NOT_COLUMNS:
+        if not (m := _COLUMN.match(row)):
+            continue
+        # pg_dump can emit bare key. In MySQL, unquoted KEY declares an index.
+        if m[1].upper() not in _NOT_COLUMNS or (
+            m[1].upper() == "KEY" and (postgres or row.lstrip().startswith(('`', '"')))
+        ):
             columns[m[1]] = m[2].lower()
     return columns
 
